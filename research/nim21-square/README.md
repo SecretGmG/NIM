@@ -1,0 +1,35 @@
+# How long can an odd Nim21 square resist a mirror strategy?
+
+On a full square grid, two players take turns removing any nonempty selection of cells from a single row or column. Gaps are allowed. Whoever takes the last cell wins. The conjecture says the second player can win on every square of side at least two.
+
+**The general conjecture remains unresolved here.** This investigation proves a restriction on how a winning strategy can start, gives a complete 3×3 strategy you can play by hand, and independently verifies that the second player wins on 7×7.
+
+## What the proof says
+
+Imagine drawing a partner on the board for every cell. Whenever your opponent takes several cells, you take their partners. For this to work, the partners must still be present and must all lie in one line. On an even-by-even board you can pair each cell with the one opposite it under a half-turn. You always get the last move.
+
+**On every odd square of side at least five, the second player can force such a pairing within their first two replies exactly when the opening empties a line or leaves just one cell in it.** The second player can choose the pairing after seeing the moves. It can be any pairing of cells, including one that looks nothing like a rotation.
+
+For example, on 9×9, if the first player removes eight cells from a row, clear the column through the surviving cell. That leaves a full 8×8 square. If they take all nine, clear any column. But if they take one through seven cells, they can foil every attempt to settle into a fixed pairing by the second reply. A strategy for those openings has to handle more of the game. [Proof with all cases](PROOF.md)
+
+## What happens on 5×5
+
+Here is a way to measure the difficulty of an opening. The second player tries to reach a position with a fixed pairing as quickly as they can guarantee. The first player tries to delay that moment. Count the second player's replies, including the one that establishes the pairing. The empty board counts as paired.
+
+| Cells removed in the opening | 1 | 2 | 3 | 4 | 5 |
+|---|---:|---:|---:|---:|---:|
+| Replies required in the worst case | **9** | **8** | **7** | **1** | **1** |
+
+The 5×5 square is a second-player win in every column of the table. After a one-cell opening, nine replies suffice against any play, and the first player can prevent an earlier guarantee. Two Rust calculations obtained the same numbers, one of them evaluating all 33,554,432 labelled boards. These are exact finite computations. [Definitions, commands and results](RESEARCH.md)
+
+On **3×3**, at most two replies suffice. On **7×7**, a fresh search independently confirmed that all seven opening sizes leave a winning reply. Its win/loss search finished in 13 minutes 19 seconds and used about 3.2 GiB of memory. The exact reply counts on 7×7 are still unknown here.
+
+## Where to start
+
+- [Play the 3×3 proof by hand](THREE.md). It fits on one board and a small response table.
+- [Read the odd-square theorem](PROOF.md). The proof uses empty rows, empty columns and the untouched rectangle in the middle.
+- [See exactly when two damaged rows make a losing position](TWO-ROWS.md). This gives a positive strategy for an infinite family, including every two-row board.
+- [Compare a forced strategy with the shortest possible route to a pairing](PAIRING-DISTANCE.md). If both players cooperate and every line must stay live, the minimum is six moves on large odd squares for some openings and seven for the rest.
+- [Reproduce the computations and inspect the failed strategies](RESEARCH.md).
+
+The main programs use stable Rust and have no external crate dependencies. From this directory, run `cargo run --release --bin distance` for the 3×3 and 5×5 tables.

@@ -1,0 +1,9 @@
+k=7 next=N cached=359442
+k=6 next=N cached=9513384
+k=5 next=N cached=42325089
+k=4 next=N cached=69749759
+k=3 next=N cached=70455126
+k=2 next=N cached=70455127
+k=1 next=N cached=70455131
+7x7 P cached=70455132
+798.61 seconds 3344496 KiB
