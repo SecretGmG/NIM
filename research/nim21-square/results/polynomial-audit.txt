@@ -1,0 +1,5 @@
+Each of the 95 specified handovers is unavoidable, checked on all 33554432 labelled boards.
+Their labelled pattern counts have full rank 37 through degree five.
+Each of the five listed degree-six scores can be maintained by a winning strategy on the labelled 5x5.
+All five scores lift to winning 3x3 strategies.
+On the historical 7x7 opening profiles the direct lifts numbered 3, 4 and 5 admit a zero-score winning reply at every opening. Lifts 1 and 2 fail.

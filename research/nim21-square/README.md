@@ -2,7 +2,15 @@
 
 On a full square grid, two players take turns removing any nonempty selection of cells from a single row or column. Gaps are allowed. Whoever takes the last cell wins. The conjecture says the second player can win on every square of side at least two.
 
-**The general square conjecture remains unresolved here.** The strongest positive result is a computer-assisted theorem giving the outcome and all winning openings of **every full three-row rectangle**.
+**The odd-square conjecture remains open.** On the squares themselves, the investigation gives a forced odd endgame on 5×5, an exact threshold for parity-based strategies there, and a growing lower bound on how soon a fixed mirror can take over.
+
+## Try this on 5×5
+
+Take three cells in one row. The only winning reply clears a different row. Now take the two survivors in your opening row. Your opponent faces a full 3×5 and must take two cells from one row to keep the win. In two replies you have forced a position with row lengths **5, 5, 3**. It has thirteen cells and no pairing. [Worked endgame and playable strategy](PATTERNS.md)
+
+- **Five nonlinear parity rules work on 5×5.** Assigning a fixed weight to every cell and restoring their sum cannot work there, even with arbitrary abelian-group weights. Counting small shapes does better. Six cells is the minimum degree of a nonconstant board-symmetric parity score that a winning strategy can maintain. [Additive obstruction](ADDITIVE.md) · [Sharp degree threshold](PATTERNS.md)
+- **A mirror cannot take over after a bounded number of replies on odd squares.** After a singleton opening on 101×101 the opener can keep a pairing out of reach for six replies. The guaranteed delay grows without bound with the side length. The result allows exceptions on a prescribed number of cells. [Strategy and proof](DELAY.md)
+- **How far away is a pairing?** On 101×101, opening with 51 cells puts the nearest paired board 150 individual cell edits away. There are exact formulas after every opening and after every second move on any odd square. [Distance formulas](PAIRING-EDITS.md)
 
 ## A winning move you can use
 
