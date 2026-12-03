@@ -4,7 +4,9 @@
 
 A position is a set of occupied cells. A move deletes any nonempty subset of the occupied cells of one row or one column. A position is P if the player to move loses under optimal play, and N otherwise. The empty board is P. Its Sprague–Grundy value is zero, and for any other board the value is the least nonnegative integer missing from its children's values. P is equivalent to value zero.
 
-The strongest general conclusion here is the exact classification of odd-square openings that allow a fixed pairing within two replies. There is also a full P/N classification for two exceptional rows and a sharp bound on the shortest cooperative route to a paired board with no empty lines. The arbitrary-odd-order square conjecture remains unresolved by this work. [Main proof](PROOF.md) · [Two rows](TWO-ROWS.md) · [Cooperative distance](PAIRING-DISTANCE.md)
+The all-width three-row theorem gives the outcome and winning openings of every full 3×n board, and its certificate covers every three-row position with at most three cells in one row. [Theorem and independent verifier](THREE-ROW-THEOREM.md)
+
+The square-specific pairing theorem classifies the odd-square openings that allow a fixed pairing within two replies. There is also a full P/N classification for two exceptional rows and a sharp bound on the shortest cooperative route to a paired board with no empty lines. The arbitrary-odd-order square conjecture remains unresolved by this work. [Main proof](PROOF.md) · [Two rows](TWO-ROWS.md) · [Cooperative distance](PAIRING-DISTANCE.md)
 
 ## Baseline and first moves
 
@@ -105,8 +107,37 @@ target/upstream-check
 cargo run --locked --offline --release --bin cache_openings -- ../nim_light/7x7_nim_light.cache
 ```
 
-## Allowance and stopping point
+## Allowance at the first checkpoint
 
-The shared weekly Codex meter started at 13% used, leaving 87 percentage points. Half the remainder was 43.5 points, for a ceiling of 56.5% used. Milestone readings were 15%, 17%, 20%, 22% and 24%. The closing reading of 24% gives an observed account-wide increase of 11 percentage points, well inside the cap. The meter is shared and displays whole percentages, so a more precise per-chat charge is unavailable.
+The shared weekly Codex meter started at 13% used, leaving 87 percentage points. Half the remainder was 43.5 points, for a ceiling of 56.5% used. Milestone readings were 15%, 17%, 20%, 22% and 24%. The first checkpoint reading of 24% gives an observed account-wide increase of 11 percentage points, well inside the cap. The meter is shared and displays whole percentages, so a more precise per-chat charge is unavailable.
 
-The final phase checked the proofs, validated the human strategy and constructive bounds, reran both finite minimax calculations, and recorded the outputs. Construction tests exercise every legal opening size at sides 3, 5, 7, 9, 11 and 21. The source and small output files are tracked in this local Git repository. All computations used the local host.
+That phase checked the proofs, validated the human strategy and constructive bounds, reran both finite minimax calculations, and recorded the outputs. Construction tests exercise every legal opening size at sides 3, 5, 7, 9, 11 and 21. The source and small output files are tracked in this local Git repository. All computations used the local host.
+
+## Continuation after the first checkpoint
+
+The user reported an earlier 9×9 run on a larger machine. No output or cache for that run was supplied, so this record does not assign an independently verified 9×9 outcome. The `taking_game` checker at `bcd7a39d16f0e8ab4ddd3042cf15da2ec7f71364` searches for an involution pairing nonadjacent live nodes and requires an even count. The three-row theorem gives losing positions with 2n+3 cells at every odd width n≥3. [Checker source](https://github.com/SecretGmG/taking_game/blob/bcd7a39d16f0e8ab4ddd3042cf15da2ec7f71364/src/taking_game/symmetries.rs) · [Computer-assisted proof](THREE-ROW-THEOREM.md)
+
+The discovery run examined all odd widths through 225. A finite local-equation certificate then established the result at every width, and a second verifier checked the candidate P set by enumerating whole moves. The certificate has no empirical extrapolation step. Its starting table may be treated as an untrusted guess, since the finite checks force the unique normal-play outcome. [Finite outputs and commands](THREE-ROW-THEOREM.md)
+
+The two-private-heap theorem gives a separate terminating algorithm for every finite core. It produces both losing and winning odd-cell positions on arbitrarily large square supports, with an explicit period-four formula for the 3×3 core. [General proof and implementation](CROSS.md)
+
+### Testing ways to extend the result to squares
+
+- On 3×n the unique losing length of a partial third row is three at odd widths n≥3. At height five the corresponding row lengths at odd widths 5, 7 and 9 are respectively 5, 5 and 2. A height-based completion rule already fails at width nine.
+- At 5×9 both row and column openings win. Thus an argument based only on excluding simultaneous winning axes on all odd rectangles fails. The exact first moves are to remove seven from one row or three from one column. At 5×11 the unique winning row size is again seven, leaving four. Uniqueness follows because row options of different sizes can move to one another. The 5×11 row search stored 71,760,065 boards and ran for 883.47 seconds with a peak of 2,558,112 KiB on this host. [5×9 profiles](results/five-nine-search.txt) · [5×11 row profiles](results/five-eleven-search.txt) · [Independent check of the four-cell position](results/five-eleven-check.txt)
+- Simultaneously tripling every row and column does not preserve losing positions in general. Take the disjoint sum of a single cell and a full 2×3. Both have nimber one, so the sum loses. For the 2×3 value, deleting a column gives a losing 2×2 and its full nimber is one by direct mex. Tripling the lines yields a 3×3 and a 6×9. The 3×3 loses, while 6×9 wins by clearing a column. The sum now wins. Thus an induction on composite square orders via line duplication needs a stronger hypothesis than the outcome of a general starting position.
+
+The multiset program represents a column by its row-occupancy mask. Sorted column patterns have a deterministic integer rank. It visits all positions up to the stated width and optional last-row cap and computes the flags from earlier positions. A separate five-row program memoizes actual sorted bit matrices and explores P/N by recursive search. It groups identical columns in a row move, retaining one representative for every possible count within each class. It is checked against labelled mex on every 5×3 position. The independent 5×11 check enumerated 1,298,971,632 multisets with at most four cells in the short row. It confirmed that retaining four is losing for the next player in 189.09 seconds, with peak memory of 1,269,776 KiB. All searches in this continuation are deterministic and use no random seeds.
+
+```sh
+cargo run --release --locked --offline --bin five_rows -- all-nine
+cargo run --release --locked --offline --bin five_rows -- check-eleven
+RUSTFLAGS='-C target-cpu=native' cargo run --release --locked --offline --bin five_rows -- 9
+RUSTFLAGS='-C target-cpu=native' cargo run --release --locked --offline --bin five_rows -- 11 rows-only
+```
+
+The square-specific gap is now more precise. A proof still needs to rule out a losing partial row of length below n on *equal-sided* odd boards. The rectangular theorem does this for n=3, and 5×9 shows why an argument using oddness and transposition alone is insufficient. A next target is the pair of neighboring sizes n×n and n×(n+2), where the equality of the dimensions is lost in a controlled way.
+
+## Allowance at final verification
+
+The shared weekly meter advanced from 13% to 36% across the earlier recorded milestones. Its reporting window then changed. Readings in the new window went from 0% to 12% by final verification. Together these readings account for 35 percentage points of observed increases, against an original allowance of 43.5 points. The meter gives no final reading for the earlier window, so the exact combined charge and compliance with the cap cannot be independently certified. Work stopped with a nominal margin of 8.5 points to allow for that gap and rounding. The final phase used a separate whole-move verifier for the three-row theorem, an independent column-multiset check for the five-row findings, and direct labelled-board regression tests.

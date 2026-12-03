@@ -1,0 +1,15 @@
+5x9 last row 0 N cached 86500
+5x9 last row 1 N cached 741824
+5x9 last row 2 P cached 2453692
+5x9 last row 3 N cached 2453693
+5x9 last row 4 N cached 2453694
+5x9 last row 5 N cached 2453695
+5x9 last row 6 N cached 2453696
+5x9 last row 7 N cached 2453697
+5x9 last row 8 N cached 2453698
+5x9 last row 9 N cached 2453699
+5x9 remove 1 from one column N
+5x9 remove 2 from one column N
+5x9 remove 3 from one column P
+5x9 remove 4 from one column N
+5x9 remove 5 from one column N

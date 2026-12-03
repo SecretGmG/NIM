@@ -1,10 +1,16 @@
-# How long can an odd Nim21 square resist a mirror strategy?
+# Nim21 on squares and three-row rectangles
 
 On a full square grid, two players take turns removing any nonempty selection of cells from a single row or column. Gaps are allowed. Whoever takes the last cell wins. The conjecture says the second player can win on every square of side at least two.
 
-**The general conjecture remains unresolved here.** This investigation proves a restriction on how a winning strategy can start, gives a complete 3×3 strategy you can play by hand, and independently verifies that the second player wins on 7×7.
+**The general square conjecture remains unresolved here.** The strongest positive result is a computer-assisted theorem giving the outcome and all winning openings of **every full three-row rectangle**.
 
-## What the proof says
+## A winning move you can use
+
+On a full **3×n** rectangle of odd width greater than three, **leave exactly three cells in one row**. On 3×5 take two. On 3×101 take 98. You leave two full rows and one short row, a losing position for your opponent. This is the only winning type of opening. The 3×3 square itself is a second-player win.
+
+Every position after that opening has at most three cells left in the short row. Two independent recurrence checks classify this whole family at arbitrary width. The proof explains why checking finitely many cases suffices. At height five the analogous rule already fails on 5×9. The winner can leave **two** cells in a row or **two** in a column. [All-width theorem, proof and commands](THREE-ROW-THEOREM.md)
+
+## What the odd-square pairing theorem says
 
 Imagine drawing a partner on the board for every cell. Whenever your opponent takes several cells, you take their partners. For this to work, the partners must still be present and must all lie in one line. On an even-by-even board you can pair each cell with the one opposite it under a half-turn. You always get the last move.
 
@@ -26,6 +32,7 @@ On **3×3**, at most two replies suffice. On **7×7**, a fresh search independen
 
 ## Where to start
 
+- [See a periodic family on odd square supports](CROSS.md). Adding equally long arms to a 3×3 core can produce either outcome, even though every board in the family is connected and has an odd number of cells.
 - [Play the 3×3 proof by hand](THREE.md). It fits on one board and a small response table.
 - [Read the odd-square theorem](PROOF.md). The proof uses empty rows, empty columns and the untouched rectangle in the middle.
 - [See exactly when two damaged rows make a losing position](TWO-ROWS.md). This gives a positive strategy for an infinite family, including every two-row board.

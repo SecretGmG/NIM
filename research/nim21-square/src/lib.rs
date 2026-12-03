@@ -84,3 +84,5 @@ pub fn report_openings(rows: usize, cols: usize, mut value: impl FnMut(u64) -> u
 }
 
 pub mod pairing;
+
+pub mod multisets;
