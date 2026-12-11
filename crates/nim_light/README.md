@@ -7,28 +7,31 @@ The UI uses a compact maze board: live nodes are cells, and walls split
 horizontal or vertical corridors. A move removes one or more live nodes from a
 single corridor. The last player to move wins.
 
-The solver compiles the maze into a dense bipartite bit-matrix representation.
-Rows and columns are the two corridor families, and set bits are remaining
-nodes. This keeps move generation and cache keys compact while still allowing
-the editor and game to use the clearer maze representation.
+A maze is a taking game on a hypergraph, so solving is left to the shared
+engine crates: the maze is compiled into a `taking_game::Position` whose nodes
+are the live cells and whose lines are the corridors, and nimbers come from a
+`taking_game::Evaluator` (the parallel, cached Sprague-Grundy search of the
+`impartial` crate, with canonical forms and mirror-symmetry shortcuts handled
+by the engine). The solver supports up to 128 live cells; larger mazes can be
+edited and played, but the CPU then plays random moves.
 
-## Current features
+## Features
 
 - Human vs human play.
-- Human vs solver CPU play.
+- Human vs solver CPU play. The CPU plays a winning move when there is one,
+  otherwise the smallest move.
 - Level editor with live solver statistics.
 - Random-access maze editing for nodes and walls.
 - Double-space corridor sweep selection.
-- Parallel depth-first Sprague-Grundy solver.
 - Shared cache across editor and solver CPU gameplay.
 - Manual cancellation for long CPU/evaluator runs.
-- Configurable solver thread count.
+- Adjustable solver thread count.
 - Cache save/load from the terminal UI.
 
 ## Running
 
 ```bash
-cargo run --release
+cargo run --release -p nim_light
 ```
 
 Use release mode for solver work. Debug builds are useful for development but
@@ -40,11 +43,11 @@ are much slower for larger positions.
 arrows / hjkl   move cursor
 Tab             switch edit target
 Space           toggle selected node/wall
-n               compute nimber
+n               compute nimber (Esc / x cancel, q quit)
 c               clear cache
-S               save completed cache entries to nim_light.cache
-L               load completed cache entries from nim_light.cache
-[ / ]           decrease / increase solver threads without clearing cache
+S               save the cache to nim_light.cache
+L               load cache entries from nim_light.cache
+[ / ]           decrease / increase solver threads, keeping the cache
 + / -           resize rows
 < / >           resize columns
 r               reset to demo board
@@ -53,54 +56,13 @@ m / Esc         return to menu
 q               quit
 ```
 
-Thread changes preserve completed cache entries and rebuild the evaluator with
-a cache shard count appropriate for the new thread count. In-flight
-`Processing` sentinels are not preserved because they are only meaningful
-during one active computation.
+The solver line shows the thread count, the number of cached positions, the
+number of expanded positions and, while a computation runs, expansions per
+second and the elapsed time. Cancelling keeps every finished cache entry.
 
-## Solver notes
+## Cache file format
 
-The current solver intentionally keeps the core simple:
-
-1. Compile the maze into a dense bit matrix.
-2. Canonicalize by removing redundant structure, splitting components, sorting
-   dimensions, and cancelling identical independent components.
-3. Generate canonical successors in grouped row/column batches.
-4. Evaluate with a parallel depth-first search and a shared cache.
-5. Use conservative symmetry certificates only when they prove nimber zero.
-
-The default parallel scheduler uses a cooperative root evaluation: all worker
-threads pull root successor groups, evaluate their branches depth-first, and
-use shared `Processing` cache entries to avoid piling onto already-owned work.
-Within grouped evaluation, a busy successor defers the rest of that group on
-the first pass; deferred groups are revisited after fresh groups are exhausted.
-
-This cooperative scheduler is the only evaluator scheduler. The only exposed
-concurrency setting is the number of solver threads.
-
-## Reference result
-
-Dense `7 × 7` grid result from a large run:
-
-```text
-nimber: 0
-previous compiled matrix: 7 × 7 with 49 nodes
-previous elapsed: 272.23s
-evals 17006066  unique 16963533  done 16963533  hits 3690666965  cache 16963533+0 (~2.3 GiB, sampled 0s ago)
-busy 934042  deferred 891509  forced 42533  symmetry 922  parallel 197
-62344 eval/s  62188 unique/s  13530025 hit/s  uptime 272.78s
-```
-
-This is a useful regression/performance anchor: the position is large enough to
-exercise the cache, duplicate-processing behavior, symmetry certificates, and
-parallel scheduling without needing a more complicated benchmark harness.
-
-## Benchmarks
-
-Criterion benchmarks live in `benches/shared_cache.rs`.
-
-Run the benchmark suite with:
-
-```bash
-cargo bench --bench shared_cache
-```
+`nim_light.cache` is little endian: the magic `NIMCACH3`, the entry count as a
+`u64`, then for each entry its nimber, the number of words of its canonical
+`taking_game::Part` and those words, all as `u64`. Loading reads the whole file
+before inserting anything, so a corrupt file leaves the cache untouched.

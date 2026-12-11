@@ -1,7 +1,10 @@
+//! Nim Light: a maze taking game for the terminal.
+//!
+//! [`board`] holds the maze, [`game`] the players and the bridge to the
+//! [`taking_game`] engine, [`cache`] persists the solver cache and [`ui`] is
+//! the crossterm interface.
+
 pub mod board;
-pub mod evaluator;
+pub mod cache;
 pub mod game;
-pub mod solver;
-pub mod successor;
-pub mod symmetry;
 pub mod ui;

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/impartial", "crates/taking_game"]
+members = ["crates/impartial", "crates/nim_light", "crates/taking_game"]
 
 [workspace.package]
 version = "0.3.0"
