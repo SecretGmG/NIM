@@ -69,34 +69,12 @@ impl Maze {
 
     /// A small built-in board with corridors of varied lengths.
     pub fn demo() -> Self {
-        let mut maze = Self::open(6, 8);
-        for (row, left_col) in [
-            (0, 1),
-            (0, 5),
-            (1, 3),
-            (2, 0),
-            (2, 4),
-            (3, 2),
-            (3, 6),
-            (4, 1),
-            (4, 5),
-            (5, 3),
-        ] {
+        // Small enough for the solver to answer instantly (nimber 20).
+        let mut maze = Self::open(4, 5);
+        for (row, left_col) in [(0, 1), (1, 3), (2, 0), (3, 2)] {
             maze.set_vertical_wall(row, left_col, true);
         }
-        for (top_row, col) in [
-            (0, 2),
-            (0, 6),
-            (1, 0),
-            (1, 4),
-            (2, 2),
-            (2, 3),
-            (2, 7),
-            (3, 1),
-            (3, 5),
-            (4, 3),
-            (4, 6),
-        ] {
+        for (top_row, col) in [(1, 0), (1, 4), (2, 2), (2, 3)] {
             maze.set_horizontal_wall(top_row, col, true);
         }
         maze
