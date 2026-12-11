@@ -1,0 +1,1 @@
+32346512 five-row column multisets checked; four full rows of nine plus a row of two is P.

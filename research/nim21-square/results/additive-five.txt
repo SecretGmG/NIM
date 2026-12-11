@@ -1,0 +1,5 @@
+5x5 direct parity recurrence: 0 marked rows, 2 marked columns, no winning strategy preserves the cut.
+5x5 direct parity recurrence: 0 marked rows, 4 marked columns, no winning strategy preserves the cut.
+5x5 direct parity recurrence: 2 marked rows, 2 marked columns, no winning strategy preserves the cut.
+5x5 direct parity recurrence: 2 marked rows, 4 marked columns, no winning strategy preserves the cut.
+5x5 direct parity recurrence: 4 marked rows, 4 marked columns, no winning strategy preserves the cut.

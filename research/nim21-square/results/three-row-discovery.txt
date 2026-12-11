@@ -1,0 +1,1 @@
+66092776 states, odd widths 3..=225, exceptions to leave-three: []

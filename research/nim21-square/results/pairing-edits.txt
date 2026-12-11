@@ -1,0 +1,3 @@
+3x3: 18 cross shapes and 13 parallel shapes checked over 76 partial line matchings.
+5x5: 50 cross shapes and 34 parallel shapes checked over 9496 partial line matchings.
+7x7: 98 cross shapes and 70 parallel shapes checked over 2390480 partial line matchings.

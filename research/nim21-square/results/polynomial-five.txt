@@ -1,0 +1,3 @@
+95 unavoidable handover shapes, rank 37 through degree 5.
+5x5, degree at most 5: 3014 board classes, 37 monomial classes, 0 candidate bits after mandatory handovers.
+1 maintainable polynomials including zero.

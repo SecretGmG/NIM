@@ -1,0 +1,3 @@
+3x3: both recurrences agree on all 512 markings. 10 can be maintained: the empty marking or any eight cells.
+4x4: all 25 row/column count pairs checked. A cut marking can be maintained exactly when both counts are even. All other cuts can be broken within two winning replies.
+5x5: direct mex on all 33554432 labelled boards. Clearing the survivor's column is the sole winning reply to a four-cell opening.

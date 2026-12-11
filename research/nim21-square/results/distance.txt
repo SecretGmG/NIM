@@ -1,0 +1,10 @@
+3x3 worst-case replies to a fixed pairing: 2
+k=1 replies=2 first response=[(1, 2), (2, 2)]
+k=2 replies=1 first response=[(1, 3), (2, 3), (3, 3)]
+k=3 replies=1 first response=[(2, 1), (3, 1)]
+5x5 worst-case replies to a fixed pairing: 9
+k=1 replies=9 first response=[(1, 2), (2, 2)]
+k=2 replies=8 first response=[(2, 3), (3, 3)]
+k=3 replies=7 first response=[(2, 1), (2, 2), (2, 3), (2, 4), (2, 5)]
+k=4 replies=1 first response=[(1, 5), (2, 5), (3, 5), (4, 5), (5, 5)]
+k=5 replies=1 first response=[(2, 1), (3, 1), (4, 1), (5, 1)]

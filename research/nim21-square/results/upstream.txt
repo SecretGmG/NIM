@@ -1,0 +1,1 @@
+All 4096 labelled 3x4 nimbers agree with nim_light.

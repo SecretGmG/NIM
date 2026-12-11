@@ -1,0 +1,2 @@
+All 512 subboards agree across 18 consecutive layers shifted by four.
+Full 3x3 core: P iff x=y, x!=1, and either x<6 or x mod 4 != 2.

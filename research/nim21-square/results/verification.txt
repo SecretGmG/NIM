@@ -1,0 +1,9 @@
+Cell and line pairing searches agree on all 65,536 labelled 4x4 boards.
+3x3: all 512 labelled positions evaluated; opening distances [2, 1, 1]
+5x5: all 33554432 labelled positions evaluated; opening distances [9, 8, 7, 1, 1]
+two exceptional rows: 2x7, all 16384 assignments agree
+two exceptional rows: 4x4, all 256 assignments agree
+two exceptional rows: 4x6, all 4096 assignments agree
+two exceptional rows: 6x4, all 256 assignments agree
+5x5: no forced pairing by move four for k=1..3 (79 representative second moves, with duplicates).
+7x7: no forced pairing by move four for k=1..5 (200 representative second moves, with duplicates).

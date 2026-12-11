@@ -1,0 +1,1 @@
+All 273438880 multisets on 5x9. Exactly two winning opening types: take seven in a row or three in a column.

@@ -1,0 +1,12 @@
+5x11 last row 0 N cached 593988
+5x11 last row 1 N cached 4496145
+5x11 last row 2 N cached 17919734
+5x11 last row 3 N cached 42769070
+5x11 last row 4 P cached 71760058
+5x11 last row 5 N cached 71760059
+5x11 last row 6 N cached 71760060
+5x11 last row 7 N cached 71760061
+5x11 last row 8 N cached 71760062
+5x11 last row 9 N cached 71760063
+5x11 last row 10 N cached 71760064
+5x11 last row 11 N cached 71760065

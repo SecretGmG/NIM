@@ -1,0 +1,1 @@
+1298971632 multisets on 5x11 with at most four cells in the last row. Retaining four is P.

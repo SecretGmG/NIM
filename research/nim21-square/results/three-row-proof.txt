@@ -1,0 +1,2 @@
+Verified 753375 local recurrence instances, covering all widths with at most three cells in row C.
+Two full rows plus exactly three cells in row C is P iff the width is odd.
