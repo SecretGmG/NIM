@@ -1,0 +1,44 @@
+//! Solves a built-in game family from the command line.
+//!
+//! ```text
+//! cargo run --release --example solve -- rect 5 7
+//! THREADS=1 cargo run --release --example solve -- triangle 6
+//! ```
+
+use std::time::Instant;
+
+use taking_game::{Builder, Evaluator};
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let numbers: Vec<usize> = args.iter().skip(1).map(|a| a.parse().expect("a number")).collect();
+    let builder = match (args.first().map(String::as_str), numbers.as_slice()) {
+        (Some("heap"), &[n]) => Builder::heap(n),
+        (Some("kayles"), &[n]) => Builder::kayles(n),
+        (Some("rect"), &[rows, cols]) => Builder::rect(rows, cols),
+        (Some("cuboid"), lengths) if !lengths.is_empty() => Builder::hyper_cuboid(lengths),
+        (Some("triangle"), &[side]) => Builder::triangle(side),
+        (Some("complete"), &[n]) => Builder::complete_graph(n),
+        _ => {
+            eprintln!("usage: solve (heap N | kayles N | rect R C | cuboid A B .. | triangle S | complete N)");
+            std::process::exit(2);
+        }
+    };
+    let evaluator = match std::env::var("THREADS") {
+        Ok(threads) => Evaluator::with_threads(threads.parse().expect("THREADS is a number")),
+        Err(_) => Evaluator::new(),
+    };
+    let parts = builder.build().parts();
+    let start = Instant::now();
+    let nimber = evaluator.nimber(&parts);
+    let stats = evaluator.stats();
+    println!(
+        "nimber {nimber} in {:.3}s on {} threads ({} cached, {} expanded, {} duplicated, {} by symmetry)",
+        start.elapsed().as_secs_f64(),
+        evaluator.threads(),
+        stats.cached,
+        stats.expanded,
+        stats.duplicated,
+        stats.symmetric,
+    );
+}
