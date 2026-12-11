@@ -26,6 +26,21 @@ impl Part {
         Self(words.into())
     }
 
+    /// The packed representation, e.g. for persisting an evaluator cache.
+    pub fn words(&self) -> &[u64] {
+        &self.0
+    }
+
+    /// Restores a part from [`Part::words`], checking the header.
+    pub fn from_words(words: &[u64]) -> Option<Self> {
+        let header = *words.first()?;
+        let (n, lines) = ((header & 0xff) as usize, (header >> 8) as usize);
+        let valid = (1..=crate::MAX_NODES).contains(&n)
+            && lines > 0
+            && words.len() == 1 + (n * lines).div_ceil(64);
+        valid.then(|| Self(words.into()))
+    }
+
     pub fn node_count(&self) -> usize {
         (self.0[0] & 0xff) as usize
     }
@@ -98,6 +113,9 @@ mod tests {
             let part = Part::pack(n, &lines);
             assert_eq!(part.node_count(), n);
             assert_eq!(part.lines(), lines);
+            assert_eq!(Part::from_words(part.words()), Some(part));
         }
+        assert_eq!(Part::from_words(&[]), None);
+        assert_eq!(Part::from_words(&[3 | 2 << 8]), None);
     }
 }
