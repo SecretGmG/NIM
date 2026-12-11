@@ -44,7 +44,7 @@ fn line_moves(line: Nodes, classes: &[Nodes], takes: &mut Vec<Nodes>) {
             return;
         };
         let rest = classes[digit] & !taken[digit];
-        taken[digit] |= rest & rest.wrapping_neg();
+        taken[digit] |= rest.isolate_lowest_one();
         taken[..digit].fill(0);
         takes.push(taken.iter().fold(0, |take, t| take | t));
     }
@@ -97,7 +97,7 @@ fn canonical(lines: &[Nodes]) -> Part {
     let nodes = lines.iter().fold(0, |nodes, line| nodes | line);
     let n = nodes.count_ones() as usize;
     if lines.len() == 1 {
-        return Part::pack(n, &[first_nodes(n)]);
+        return Part::dual(1, &vec![1; n]);
     }
 
     let mut edges = lines.to_vec();
@@ -110,16 +110,88 @@ fn canonical(lines: &[Nodes]) -> Part {
     }
 
     let (node_keys, edge_keys) = refine(n, &edges, CANONICAL_ROUNDS);
+    if edges.len() > 128 {
+        return primal(n, &edges, &node_keys, &edge_keys);
+    }
+
+    dual(n, &edges, (node_keys, edge_keys), INDIVIDUALISE)
+}
+
+/// Levels of individualisation for lines that colour refinement cannot tell
+/// apart.
+const INDIVIDUALISE: usize = 1;
+
+/// The dual canonical form: only the order of the lines matters, as the nodes
+/// are then described by the (sorted) sets of line positions through them.
+///
+/// Lines are ordered by colour. If colours tie, each line of the smallest tied
+/// class is individualised in turn (up to `depth` levels deep), and the
+/// smallest resulting form is kept. Beyond that, ties are broken by the
+/// colours and line sets of the nodes on each line, which is cheap but not
+/// invariant.
+fn dual(n: usize, edges: &[Nodes], keys: (Vec<u64>, Vec<u64>), depth: usize) -> Part {
+    let (node_keys, edge_keys) = &keys;
+    let mut line_order: Vec<usize> = (0..edges.len()).collect();
+    line_order.sort_by_key(|&e| edge_keys[e]);
+
+    if depth > 0 {
+        let smallest_tie = line_order
+            .chunk_by(|&a, &b| edge_keys[a] == edge_keys[b])
+            .filter(|class| class.len() > 1)
+            .min_by_key(|class| class.len());
+        if let Some(class) = smallest_tie {
+            return class
+                .iter()
+                .map(|&e| {
+                    let mut keys = keys.clone();
+                    keys.1[e] = mix(keys.1[e] ^ 0x1d);
+                    for _ in 0..CANONICAL_ROUNDS {
+                        refine_round(&mut keys, edges);
+                    }
+                    dual(n, edges, keys, depth - 1)
+                })
+                .min()
+                .expect("a tied class has two lines");
+        }
+    }
+
+    let mut line_keys: Vec<(u64, u64)> = edge_keys.iter().map(|&key| (key, 0)).collect();
+    let mut nodes = [0 as Nodes; 128];
+    for round in 0..=TIE_BREAK_ROUNDS {
+        nodes = [0; 128];
+        for (position, &e) in line_order.iter().enumerate() {
+            nodes_iter(edges[e]).for_each(|node| nodes[node] |= 1 << position);
+        }
+        let tied = line_order.windows(2).any(|w| line_keys[w[0]] == line_keys[w[1]]);
+        if round == TIE_BREAK_ROUNDS || !tied {
+            break;
+        }
+        for (e, key) in line_keys.iter_mut().enumerate() {
+            key.1 = nodes_iter(edges[e]).fold(0u64, |acc, node| {
+                let set = nodes[node];
+                acc.wrapping_add(mix(node_keys[node] ^ mix(set as u64 ^ mix((set >> 64) as u64))))
+            });
+        }
+        // Stable, so that remaining ties keep the previous order.
+        line_order.sort_by_key(|&e| line_keys[e]);
+    }
+    let nodes = &mut nodes[..n];
+    nodes.sort_unstable();
+    Part::dual(edges.len(), nodes)
+}
+
+/// The primal canonical form, ordering nodes as well as lines.
+fn primal(n: usize, edges: &[Nodes], node_keys: &[u64], edge_keys: &[u64]) -> Part {
     let mut node_order: Vec<usize> = (0..n).collect();
     node_order.sort_by_key(|&i| node_keys[i]);
     let mut edge_order: Vec<usize> = (0..edges.len()).collect();
-    let mut relabelled = edges.clone();
+    let mut relabelled = edges.to_vec();
     for round in 0..=TIE_BREAK_ROUNDS {
         let mut index = [0u8; 128];
         for (new, &old) in node_order.iter().enumerate() {
             index[old] = new as u8;
         }
-        for (r, &e) in relabelled.iter_mut().zip(&edges) {
+        for (r, &e) in relabelled.iter_mut().zip(edges) {
             *r = relabel(e, &index);
         }
         edge_order.sort_by_key(|&e| (edge_keys[e], relabelled[e]));
@@ -134,7 +206,7 @@ fn canonical(lines: &[Nodes]) -> Part {
         node_order.sort_by_key(|&i| (node_keys[i], positions[i]));
     }
     let sorted: Vec<Nodes> = edge_order.iter().map(|&e| relabelled[e]).collect();
-    Part::pack(n, &sorted)
+    Part::primal(n, &sorted)
 }
 
 /// Maps every node `i` of `edge` to `index[i]`.
