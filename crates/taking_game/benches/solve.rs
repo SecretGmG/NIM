@@ -25,9 +25,13 @@ fn solve(c: &mut Criterion) {
 
 fn options(c: &mut Criterion) {
     let part = Builder::rect(7, 7).build().parts().remove(0);
-    c.bench_function("options/rect_7x7", |b| b.iter(|| black_box(&part).options()));
+    c.bench_function("options/rect_7x7", |b| {
+        b.iter(|| black_box(&part).options())
+    });
     let part = Builder::triangle(7).build().parts().remove(0);
-    c.bench_function("options/triangle_7", |b| b.iter(|| black_box(&part).options()));
+    c.bench_function("options/triangle_7", |b| {
+        b.iter(|| black_box(&part).options())
+    });
 }
 
 criterion_group!(benches, solve, options);

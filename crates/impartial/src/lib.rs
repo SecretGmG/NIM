@@ -281,7 +281,9 @@ impl<C: Component> Search<'_, C> {
                 .into_par_iter()
                 .map(|option| self.sum(option, depth + 1))
                 .collect::<Result<_, _>>()?;
-            second.into_iter().for_each(|nimber| reachable.insert(nimber));
+            second
+                .into_iter()
+                .for_each(|nimber| reachable.insert(nimber));
         } else {
             let mut deferred = Vec::new();
             for option in &options {

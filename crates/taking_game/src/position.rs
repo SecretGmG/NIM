@@ -83,7 +83,11 @@ pub(crate) fn reduce(mut lines: Vec<Nodes>) -> Vec<Nodes> {
 impl fmt::Debug for Position {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_list()
-            .entries(self.lines.iter().map(|&line| nodes_iter(line).collect::<Vec<_>>()))
+            .entries(
+                self.lines
+                    .iter()
+                    .map(|&line| nodes_iter(line).collect::<Vec<_>>()),
+            )
             .finish()
     }
 }
@@ -94,7 +98,8 @@ mod tests {
 
     #[test]
     fn reduction() {
-        let position = Position::from_lines([vec![0, 1], vec![0, 1, 2], vec![], vec![2, 3], vec![3, 2]]);
+        let position =
+            Position::from_lines([vec![0, 1], vec![0, 1, 2], vec![], vec![2, 3], vec![3, 2]]);
         assert_eq!(position.lines(), &[0b111, 0b1100]);
     }
 

@@ -86,11 +86,19 @@ impl Part {
     }
 
     pub fn node_count(&self) -> usize {
-        if self.is_dual() { self.set_count() } else { self.universe() }
+        if self.is_dual() {
+            self.set_count()
+        } else {
+            self.universe()
+        }
     }
 
     pub fn line_count(&self) -> usize {
-        if self.is_dual() { self.universe() } else { self.set_count() }
+        if self.is_dual() {
+            self.universe()
+        } else {
+            self.set_count()
+        }
     }
 
     /// The lines over nodes `0..node_count()`.
@@ -107,7 +115,11 @@ impl Part {
 }
 
 fn low_bits(bits: usize) -> u64 {
-    if bits >= 64 { u64::MAX } else { (1 << bits) - 1 }
+    if bits >= 64 {
+        u64::MAX
+    } else {
+        (1 << bits) - 1
+    }
 }
 
 impl impartial::Component for Part {
@@ -147,7 +159,10 @@ mod tests {
     fn packing_round_trips() {
         for n in [1, 7, 63, 64, 65, 100, 128] {
             let lines: Vec<Nodes> = (0..5)
-                .map(|i| first_nodes(n) & (0x9e37_79b9_7f4a_7c15_f39c_c060_5ced_c834u128).rotate_left(i * 13))
+                .map(|i| {
+                    first_nodes(n)
+                        & (0x9e37_79b9_7f4a_7c15_f39c_c060_5ced_c834u128).rotate_left(i * 13)
+                })
                 .collect();
             let part = Part::primal(n, &lines);
             assert_eq!(part.node_count(), n);

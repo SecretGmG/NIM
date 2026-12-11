@@ -39,7 +39,11 @@ fn brute_force(position: &Position) -> usize {
 fn check(evaluators: &[Evaluator], position: &Position) {
     let expected = brute_force(position);
     for evaluator in evaluators {
-        assert_eq!(evaluator.nimber(&position.parts()), expected, "{position:?}");
+        assert_eq!(
+            evaluator.nimber(&position.parts()),
+            expected,
+            "{position:?}"
+        );
     }
 }
 

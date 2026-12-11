@@ -57,7 +57,9 @@ impl Builder {
         if lengths.contains(&0) {
             return Self::default();
         }
-        lengths.iter().fold(Self::unit(), |grid, &length| grid.extrude(length))
+        lengths
+            .iter()
+            .fold(Self::unit(), |grid, &length| grid.extrude(length))
     }
 
     /// A triangular grid of side `side` with lines in all three directions.

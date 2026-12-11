@@ -14,7 +14,7 @@ fn pack_bits(x: u16, mask: u16) -> u16 {
         let mut target = 1u16;
         let mut use_bits = mask;
         while use_bits != 0 {
-            let low = use_bits & use_bits.wrapping_neg();
+            let low = use_bits.isolate_lowest_one();
             if x & low != 0 {
                 out |= target;
             }
@@ -78,7 +78,7 @@ impl Solver {
                 }
                 // Submasks in which selected bits of a class form a low
                 // prefix. Decrement the rightmost nonempty class by one.
-                let low = take & take.wrapping_neg();
+                let low = take.isolate_lowest_one();
                 let mut last = low;
                 while last < 32768 && (last << 1) & take & skip != 0 {
                     last <<= 1;
@@ -88,7 +88,7 @@ impl Solver {
         }
         let mut columns = change;
         while columns != 0 {
-            let c = columns & columns.wrapping_neg();
+            let c = columns.isolate_lowest_one();
             columns &= columns - 1;
             let t = b
                 .iter()

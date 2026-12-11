@@ -115,7 +115,7 @@ impl Game {
                 let idx = type_of.len();
                 let &mut (_, bit) = type_of.entry(id).or_insert((m, 1u128 << idx));
                 monomials.push((m, bit));
-                let low = m & m.wrapping_neg();
+                let low = m.isolate_lowest_one();
                 let next = m + low;
                 m = next | (((next ^ m) >> 2) / low);
             }

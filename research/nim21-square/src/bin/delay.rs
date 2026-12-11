@@ -330,9 +330,9 @@ mod tests {
         let lines = nim21_square::lines(3, 3);
         for bits in 0u64..512 {
             let mut b = Board::new(3);
-            for r in 0..3 {
-                for c in 0..3 {
-                    b.cells[r][c] = bits & (1 << (3 * r + c)) != 0;
+            for (r, row) in b.cells.iter_mut().enumerate().take(3) {
+                for (c, cell) in row.iter_mut().enumerate().take(3) {
+                    *cell = bits & (1 << (3 * r + c)) != 0;
                 }
             }
             if nim21_square::pairing::has_pairing(bits, &lines) {

@@ -54,5 +54,9 @@ pub fn nodes_from(indices: impl IntoIterator<Item = usize>) -> Nodes {
 
 /// The nodes `0..n`.
 pub(crate) fn first_nodes(n: usize) -> Nodes {
-    if n >= MAX_NODES { Nodes::MAX } else { (1 << n) - 1 }
+    if n >= MAX_NODES {
+        Nodes::MAX
+    } else {
+        (1 << n) - 1
+    }
 }

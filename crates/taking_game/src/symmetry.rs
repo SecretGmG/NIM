@@ -50,7 +50,9 @@ pub(crate) fn has_mirror(n: usize, lines: &[Nodes]) -> bool {
 fn classes_are_even(colors: &[u64]) -> bool {
     let mut colors = colors.to_vec();
     colors.sort_unstable();
-    colors.chunk_by(|a, b| a == b).all(|class| class.len() % 2 == 0)
+    colors
+        .chunk_by(|a, b| a == b)
+        .all(|class| class.len() % 2 == 0)
 }
 
 struct Search<'a> {

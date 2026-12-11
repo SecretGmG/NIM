@@ -162,14 +162,18 @@ fn dual(n: usize, edges: &[Nodes], keys: (Vec<u64>, Vec<u64>), depth: usize) -> 
         for (position, &e) in line_order.iter().enumerate() {
             nodes_iter(edges[e]).for_each(|node| nodes[node] |= 1 << position);
         }
-        let tied = line_order.windows(2).any(|w| line_keys[w[0]] == line_keys[w[1]]);
+        let tied = line_order
+            .windows(2)
+            .any(|w| line_keys[w[0]] == line_keys[w[1]]);
         if round == TIE_BREAK_ROUNDS || !tied {
             break;
         }
         for (e, key) in line_keys.iter_mut().enumerate() {
             key.1 = nodes_iter(edges[e]).fold(0u64, |acc, node| {
                 let set = nodes[node];
-                acc.wrapping_add(mix(node_keys[node] ^ mix(set as u64 ^ mix((set >> 64) as u64))))
+                acc.wrapping_add(mix(
+                    node_keys[node] ^ mix(set as u64 ^ mix((set >> 64) as u64))
+                ))
             });
         }
         // Stable, so that remaining ties keep the previous order.
@@ -251,7 +255,10 @@ fn initial_keys(n: usize, edges: &[Nodes]) -> (Vec<u64>, Vec<u64>) {
     for &e in edges {
         nodes_iter(e).for_each(|node| node_keys[node] += 1);
     }
-    (node_keys, edges.iter().map(|e| e.count_ones() as u64).collect())
+    (
+        node_keys,
+        edges.iter().map(|e| e.count_ones() as u64).collect(),
+    )
 }
 
 fn refine_round((node_keys, edge_keys): &mut (Vec<u64>, Vec<u64>), edges: &[Nodes]) {
@@ -260,7 +267,9 @@ fn refine_round((node_keys, edge_keys): &mut (Vec<u64>, Vec<u64>), edges: &[Node
         *mixed = mix(key);
     }
     for (key, &e) in edge_keys.iter_mut().zip(edges) {
-        *key = nodes_iter(e).fold(mix(*key ^ 0xe11e), |acc, node| acc.wrapping_add(mixed[node]));
+        *key = nodes_iter(e).fold(mix(*key ^ 0xe11e), |acc, node| {
+            acc.wrapping_add(mixed[node])
+        });
     }
     for key in node_keys.iter_mut() {
         *key = mix(*key ^ 0x0de);
@@ -310,7 +319,10 @@ mod tests {
     #[test]
     fn heap_moves() {
         // A heap of five twins has five moves: take one to five nodes.
-        assert_eq!(moves(0b11111, &[0b11111]), vec![0b1, 0b11, 0b111, 0b1111, 0b11111]);
+        assert_eq!(
+            moves(0b11111, &[0b11111]),
+            vec![0b1, 0b11, 0b111, 0b1111, 0b11111]
+        );
     }
 
     #[test]
@@ -327,4 +339,3 @@ mod tests {
         assert_eq!(first, second);
     }
 }
-
