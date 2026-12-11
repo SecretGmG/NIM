@@ -1,10 +1,8 @@
+//! The terminal interface: menu, games and the level editor.
+
 use std::{
     io::{self, Write},
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-        mpsc,
-    },
+    sync::atomic::{AtomicBool, Ordering},
     thread,
     time::{Duration, Instant},
 };
@@ -19,16 +17,13 @@ use crossterm::{
         enable_raw_mode,
     },
 };
+use impartial::Cancelled;
+use taking_game::{Evaluator, MAX_NODES, analysis};
 
 use crate::{
     board::{Axis, Cell, Maze},
-    evaluator::{
-        DfsSolver, Evaluator, EvaluatorConfig, EvaluatorProgress, ToggleableSymmetryFinder,
-        recommended_cache_shards, stats_collection_enabled,
-    },
-    game::{Game, Move, PlayerKind, SolverMoveResult, solver_move_cancellable},
-    solver::{RankCanonicalizer, compile_maze},
-    successor::CanonicalMoveGenerator,
+    cache,
+    game::{Compiled, Game, Move, PlayerKind, Random, TooManyCells, random_move},
 };
 
 struct TerminalGuard;
@@ -152,96 +147,31 @@ struct LastSpace {
 const DOUBLE_SPACE_WINDOW: Duration = Duration::from_millis(350);
 const SWEEP_FRAME: Duration = Duration::from_millis(28);
 const SOLVER_REFRESH: Duration = Duration::from_millis(350);
-const FULL_PROFILE_REFRESH: Duration = Duration::from_secs(5);
-
-#[derive(Clone, Copy)]
-struct ProgressView {
-    progress: EvaluatorProgress,
-    profile_age: Option<Duration>,
-}
-
-impl ProgressView {
-    fn fresh(progress: EvaluatorProgress) -> Self {
-        Self {
-            progress,
-            profile_age: Some(Duration::ZERO),
-        }
-    }
-}
-
-#[derive(Default)]
-struct ProgressSampler {
-    last_full: Option<(EvaluatorProgress, Instant)>,
-}
-
-impl ProgressSampler {
-    fn sample(&mut self, evaluator: &DfsSolver) -> ProgressView {
-        let now = Instant::now();
-        if self
-            .last_full
-            .as_ref()
-            .is_none_or(|(_, sampled_at)| sampled_at.elapsed() >= FULL_PROFILE_REFRESH)
-        {
-            let progress = evaluator.progress();
-            self.last_full = Some((progress, now));
-            return ProgressView::fresh(progress);
-        }
-
-        let mut progress = evaluator.cheap_progress();
-        let Some((full, sampled_at)) = self.last_full else {
-            return ProgressView {
-                progress,
-                profile_age: None,
-            };
-        };
-        progress.estimated_cache_bytes = full.estimated_cache_bytes;
-        ProgressView {
-            progress,
-            profile_age: Some(sampled_at.elapsed()),
-        }
-    }
-}
+const MAX_SOLVER_THREADS: usize = 256;
+const CACHE_FILE: &str = "nim_light.cache";
 
 pub fn run() -> io::Result<()> {
     let _terminal = TerminalGuard::enter()?;
     let mut stdout = io::stdout();
     let mut editor = Editor::new();
 
-    loop {
-        let Some(choice) = menu(&mut stdout)? else {
-            return Ok(());
-        };
-        match choice {
+    while let Some(choice) = menu(&mut stdout)? {
+        let next = match choice {
             MenuChoice::HumanVsHuman => {
                 let mut game = Game::human_vs_human_on(editor.maze.clone());
-                match play_game(
-                    &mut stdout,
-                    &mut game,
-                    Arc::clone(&editor.evaluator),
-                    editor.solver_threads,
-                )? {
-                    PostGame::Menu => {}
-                    PostGame::Quit => return Ok(()),
-                }
+                play_game(&mut stdout, &mut game, &editor.evaluator)?
             }
             MenuChoice::HumanVsCpu => {
                 let mut game = Game::human_vs_cpu_on(editor.maze.clone());
-                match play_game(
-                    &mut stdout,
-                    &mut game,
-                    Arc::clone(&editor.evaluator),
-                    editor.solver_threads,
-                )? {
-                    PostGame::Menu => {}
-                    PostGame::Quit => return Ok(()),
-                }
+                play_game(&mut stdout, &mut game, &editor.evaluator)?
             }
-            MenuChoice::Editor => match edit_board(&mut stdout, &mut editor)? {
-                PostGame::Menu => continue,
-                PostGame::Quit => return Ok(()),
-            },
+            MenuChoice::Editor => edit_board(&mut stdout, &mut editor)?,
+        };
+        if let PostGame::Quit = next {
+            break;
         }
     }
+    Ok(())
 }
 
 fn menu(stdout: &mut impl Write) -> io::Result<Option<MenuChoice>> {
@@ -275,6 +205,66 @@ fn menu(stdout: &mut impl Write) -> io::Result<Option<MenuChoice>> {
     }
 }
 
+/// Live measurements of a running solver, beyond the evaluator's own stats.
+struct Progress {
+    elapsed: Duration,
+    /// Expansions per second since the previous sample.
+    rate: f64,
+    cancelling: bool,
+}
+
+/// Runs `work` on a worker thread while redrawing with `draw`. Esc or `x`
+/// cancel the work through its flag; `q` cancels it and requests to quit,
+/// which the second value reports.
+fn run_solver<W: Write, T: Send>(
+    stdout: &mut W,
+    evaluator: &Evaluator,
+    work: impl FnOnce(&AtomicBool) -> T + Send,
+    mut draw: impl FnMut(&mut W, &Progress) -> io::Result<()>,
+) -> io::Result<(T, bool)> {
+    let cancel = AtomicBool::new(false);
+    let started = Instant::now();
+    let mut quit = false;
+    thread::scope(|scope| {
+        let worker = scope.spawn(|| work(&cancel));
+        let mut watch = || -> io::Result<()> {
+            let mut last = (Instant::now(), evaluator.stats().expanded);
+            while !worker.is_finished() {
+                let (now, expanded) = (Instant::now(), evaluator.stats().expanded);
+                let seconds = now.duration_since(last.0).as_secs_f64().max(1e-3);
+                let rate = expanded.saturating_sub(last.1) as f64 / seconds;
+                last = (now, expanded);
+                let progress = Progress {
+                    elapsed: started.elapsed(),
+                    rate,
+                    cancelling: cancel.load(Ordering::Relaxed),
+                };
+                draw(stdout, &progress)?;
+                if event::poll(SOLVER_REFRESH)?
+                    && let Event::Key(key) = event::read()?
+                    && is_press(key)
+                {
+                    match key.code {
+                        KeyCode::Esc | KeyCode::Char('x') => cancel.store(true, Ordering::Relaxed),
+                        KeyCode::Char('q') => {
+                            quit = true;
+                            cancel.store(true, Ordering::Relaxed);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Ok(())
+        };
+        let watched = watch();
+        if watched.is_err() {
+            cancel.store(true, Ordering::Relaxed);
+        }
+        let result = worker.join().expect("solver worker panicked");
+        watched.map(|()| (result, quit))
+    })
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum EditTarget {
     Node,
@@ -292,38 +282,46 @@ impl EditTarget {
     }
 }
 
+/// A solved editor position.
+#[derive(Clone, Copy)]
+struct Report {
+    nimber: usize,
+    elapsed: Duration,
+    cells: usize,
+    lines: usize,
+    parts: usize,
+}
+
+/// What the editor knows about the nimber of its maze.
+enum Nimber {
+    Unknown,
+    Current(Report),
+    /// The maze was edited since this report.
+    Stale(Report),
+    Cancelled,
+    TooManyCells(TooManyCells),
+}
+
 struct Editor {
     maze: Maze,
     row: usize,
     col: usize,
     target: EditTarget,
-    evaluator: Arc<DfsSolver>,
-    solver_threads: usize,
-    cache_shards: usize,
-    symmetry_enabled: bool,
-    last_evaluation: Option<EvaluationReport>,
-    nimber_is_current: bool,
-    last_cancelled: bool,
-    cache_status: Option<String>,
+    evaluator: Evaluator,
+    nimber: Nimber,
+    status: Option<String>,
 }
 
 impl Editor {
     fn new() -> Self {
-        let solver_threads = DEFAULT_SOLVER_THREADS;
-        let cache_shards = cache_shards_for_threads(solver_threads);
         Self {
             maze: Maze::demo(),
             row: 0,
             col: 0,
             target: EditTarget::Node,
-            evaluator: new_evaluator(solver_threads, cache_shards, true),
-            solver_threads,
-            cache_shards,
-            symmetry_enabled: true,
-            last_evaluation: None,
-            nimber_is_current: false,
-            last_cancelled: false,
-            cache_status: None,
+            evaluator: Evaluator::new(),
+            nimber: Nimber::Unknown,
+            status: None,
         }
     }
 
@@ -336,11 +334,10 @@ impl Editor {
     fn cycle_target(&mut self) {
         self.target = match self.target {
             EditTarget::Node if self.maze.cols() > 1 => EditTarget::VerticalWall,
-            EditTarget::Node if self.maze.rows() > 1 => EditTarget::HorizontalWall,
-            EditTarget::Node => EditTarget::Node,
-            EditTarget::VerticalWall if self.maze.rows() > 1 => EditTarget::HorizontalWall,
-            EditTarget::VerticalWall => EditTarget::Node,
-            EditTarget::HorizontalWall => EditTarget::Node,
+            EditTarget::Node | EditTarget::VerticalWall if self.maze.rows() > 1 => {
+                EditTarget::HorizontalWall
+            }
+            _ => EditTarget::Node,
         };
         self.clamp_cursor();
     }
@@ -351,147 +348,58 @@ impl Editor {
             EditTarget::VerticalWall => self.maze.toggle_vertical_wall(self.row, self.col),
             EditTarget::HorizontalWall => self.maze.toggle_horizontal_wall(self.row, self.col),
         }
-        self.nimber_is_current = false;
-        self.last_cancelled = false;
+        self.edited();
     }
 
-    fn clear_cache(&mut self) {
-        self.evaluator = new_evaluator(
-            self.solver_threads,
-            self.cache_shards,
-            self.symmetry_enabled,
-        );
-        self.last_evaluation = None;
-        self.nimber_is_current = false;
-        self.last_cancelled = false;
-        self.cache_status = Some("cache cleared".to_owned());
+    /// Marks the nimber as out of date after an edit.
+    fn edited(&mut self) {
+        self.nimber = match std::mem::replace(&mut self.nimber, Nimber::Unknown) {
+            Nimber::Current(report) | Nimber::Stale(report) => Nimber::Stale(report),
+            _ => Nimber::Unknown,
+        };
     }
 
-    fn set_solver_threads(&mut self, threads: usize) {
-        let threads = threads.clamp(1, MAX_SOLVER_THREADS);
-        if threads == self.solver_threads {
-            return;
-        }
-        match self
-            .evaluator
-            .with_threads_preserving_cache(threads, self.cache_shards)
-        {
-            Ok(evaluator) => {
-                self.solver_threads = threads;
-                self.evaluator = Arc::new(evaluator);
-                self.last_cancelled = false;
-                self.cache_status = Some(format!(
-                    "threads set to {threads}; {shards} cache shards preserved",
-                    shards = self.cache_shards
-                ));
-            }
-            Err(error) => {
-                self.cache_status = Some(format!("failed to change threads: {error}"));
-            }
-        }
-    }
-
-    fn set_cache_shards(&mut self, shards: usize) {
-        let shards = shards.clamp(1, MAX_CACHE_SHARDS);
-        if shards == self.cache_shards {
-            return;
-        }
-        match self
-            .evaluator
-            .with_threads_preserving_cache(self.solver_threads, shards)
-        {
-            Ok(evaluator) => {
-                self.cache_shards = shards;
-                self.evaluator = Arc::new(evaluator);
-                self.last_cancelled = false;
-                self.cache_status = Some(format!(
-                    "cache shards set to {shards}; completed entries re-sharded"
-                ));
-            }
-            Err(error) => {
-                self.cache_status = Some(format!("failed to change cache shards: {error}"));
-            }
-        }
-    }
-
-    fn toggle_symmetry(&mut self) {
-        self.symmetry_enabled = !self.symmetry_enabled;
-        match self
-            .evaluator
-            .with_symmetry_preserving_cache(self.symmetry_enabled)
-        {
-            Ok(evaluator) => {
-                self.evaluator = Arc::new(evaluator);
-                self.last_cancelled = false;
-                self.cache_status = Some(format!(
-                    "symmetry finder {}; completed cache entries preserved",
-                    if self.symmetry_enabled { "on" } else { "off" }
-                ));
-            }
-            Err(error) => {
-                self.symmetry_enabled = !self.symmetry_enabled;
-                self.cache_status = Some(format!("failed to toggle symmetry finder: {error}"));
-            }
-        }
-    }
-
-    fn save_cache(&mut self) {
-        match self.evaluator.save_cache(CACHE_FILE) {
-            Ok(report) => {
-                self.cache_status = Some(format!(
-                    "saved {} completed entries to {CACHE_FILE}",
-                    report.entries
-                ));
-            }
-            Err(error) => {
-                self.cache_status = Some(format!("failed to save cache: {error}"));
-            }
-        }
-    }
-
-    fn load_cache(&mut self) {
-        match self.evaluator.load_cache(CACHE_FILE) {
-            Ok(report) => {
-                self.cache_status = Some(format!(
-                    "loaded {} completed entries from {CACHE_FILE}",
-                    report.entries
-                ));
-                self.last_cancelled = false;
-            }
-            Err(error) => {
-                self.cache_status = Some(format!("failed to load cache: {error}"));
-            }
-        }
-    }
-
-    fn reset_demo(&mut self) {
-        self.maze = Maze::demo();
-        self.row = 0;
-        self.col = 0;
+    fn replace_maze(&mut self, maze: Maze) {
+        self.maze = maze;
         self.target = EditTarget::Node;
-        self.nimber_is_current = false;
-        self.last_cancelled = false;
-    }
-
-    fn reset_open(&mut self) {
-        let rows = self.maze.rows();
-        let cols = self.maze.cols();
-        self.maze = Maze::open(rows, cols);
-        self.row = 0;
-        self.col = 0;
-        self.target = EditTarget::Node;
-        self.nimber_is_current = false;
-        self.last_cancelled = false;
+        self.clamp_cursor();
+        self.edited();
     }
 
     fn resize(&mut self, row_delta: isize, col_delta: isize) {
         let rows = self.maze.rows().saturating_add_signed(row_delta).max(1);
         let cols = self.maze.cols().saturating_add_signed(col_delta).max(1);
-        self.maze = self.maze.resized(rows, cols);
-        self.target = EditTarget::Node;
-        self.clamp_cursor();
-        self.nimber_is_current = false;
-        self.last_cancelled = false;
+        self.replace_maze(self.maze.resized(rows, cols));
+    }
+
+    fn clear_cache(&mut self) {
+        self.evaluator.clear();
+        self.nimber = Nimber::Unknown;
+        self.status = Some("cache cleared".to_owned());
+    }
+
+    fn change_threads(&mut self, delta: isize) {
+        let threads = self
+            .evaluator
+            .threads()
+            .saturating_add_signed(delta)
+            .clamp(1, MAX_SOLVER_THREADS);
+        self.evaluator.set_threads(threads);
+        self.status = Some(format!("solver threads: {threads}; cache kept"));
+    }
+
+    fn save_cache(&mut self) {
+        self.status = Some(match cache::save(&self.evaluator, CACHE_FILE) {
+            Ok(entries) => format!("saved {entries} entries to {CACHE_FILE}"),
+            Err(error) => format!("failed to save cache: {error}"),
+        });
+    }
+
+    fn load_cache(&mut self) {
+        self.status = Some(match cache::load(&self.evaluator, CACHE_FILE) {
+            Ok(entries) => format!("loaded {entries} entries from {CACHE_FILE}"),
+            Err(error) => format!("failed to load cache: {error}"),
+        });
     }
 
     fn clamp_cursor(&mut self) {
@@ -509,41 +417,6 @@ impl Editor {
     }
 }
 
-const DEFAULT_SOLVER_THREADS: usize = 6;
-const MAX_SOLVER_THREADS: usize = 1024;
-const MAX_CACHE_SHARDS: usize = 65_536;
-const CACHE_FILE: &str = "nim_light.cache";
-
-fn new_evaluator(threads: usize, cache_shards: usize, symmetry_enabled: bool) -> Arc<DfsSolver> {
-    Arc::new(
-        Evaluator::with_config(
-            CanonicalMoveGenerator::new(RankCanonicalizer::default()),
-            ToggleableSymmetryFinder::new(symmetry_enabled),
-            EvaluatorConfig {
-                threads: Some(threads),
-                cache_shards,
-                ..EvaluatorConfig::default()
-            },
-        )
-        .expect("failed to create evaluator worker pool"),
-    )
-}
-
-fn cache_shards_for_threads(threads: usize) -> usize {
-    recommended_cache_shards(threads)
-}
-
-#[derive(Clone, Copy, Debug)]
-struct EvaluationReport {
-    nimber: usize,
-    elapsed: Duration,
-    matrix_rows: usize,
-    matrix_cols: usize,
-    matrix_nodes: usize,
-    cache_entries: usize,
-    cache_bytes: usize,
-}
-
 fn edit_board(stdout: &mut impl Write, editor: &mut Editor) -> io::Result<PostGame> {
     loop {
         render_editor(stdout, editor, None)?;
@@ -558,37 +431,20 @@ fn edit_board(stdout: &mut impl Write, editor: &mut Editor) -> io::Result<PostGa
                 KeyCode::Right | KeyCode::Char('l') => editor.move_cursor(0, 1),
                 KeyCode::Tab => editor.cycle_target(),
                 KeyCode::Char(' ') => editor.toggle_current(),
-                KeyCode::Char('n') => evaluate_editor(stdout, editor)?,
+                KeyCode::Char('n') => {
+                    if evaluate_editor(stdout, editor)? {
+                        return Ok(PostGame::Quit);
+                    }
+                }
                 KeyCode::Char('c') => editor.clear_cache(),
                 KeyCode::Char('S') => editor.save_cache(),
                 KeyCode::Char('L') => editor.load_cache(),
-                KeyCode::Char('t') => {
-                    if let Some(threads) = prompt_usize(
-                        stdout,
-                        editor,
-                        "solver threads",
-                        editor.solver_threads,
-                        1,
-                        MAX_SOLVER_THREADS,
-                    )? {
-                        editor.set_solver_threads(threads);
-                    }
+                KeyCode::Char('[') => editor.change_threads(-1),
+                KeyCode::Char(']') => editor.change_threads(1),
+                KeyCode::Char('r') => editor.replace_maze(Maze::demo()),
+                KeyCode::Char('o') => {
+                    editor.replace_maze(Maze::open(editor.maze.rows(), editor.maze.cols()))
                 }
-                KeyCode::Char('s') => {
-                    if let Some(shards) = prompt_usize(
-                        stdout,
-                        editor,
-                        "cache shards",
-                        editor.cache_shards,
-                        1,
-                        MAX_CACHE_SHARDS,
-                    )? {
-                        editor.set_cache_shards(shards);
-                    }
-                }
-                KeyCode::Char('y') => editor.toggle_symmetry(),
-                KeyCode::Char('r') => editor.reset_demo(),
-                KeyCode::Char('o') => editor.reset_open(),
                 KeyCode::Char('+') | KeyCode::Char('=') => editor.resize(1, 0),
                 KeyCode::Char('-') => editor.resize(-1, 0),
                 KeyCode::Char('>') | KeyCode::Char('.') => editor.resize(0, 1),
@@ -601,111 +457,35 @@ fn edit_board(stdout: &mut impl Write, editor: &mut Editor) -> io::Result<PostGa
     }
 }
 
-fn prompt_usize(
-    stdout: &mut impl Write,
-    editor: &Editor,
-    label: &str,
-    current: usize,
-    min: usize,
-    max: usize,
-) -> io::Result<Option<usize>> {
-    let mut input = current.to_string();
-    loop {
-        render_editor(stdout, editor, None)?;
-        queue!(
-            stdout,
-            SetForegroundColor(Color::Yellow),
-            Print(format!(
-                "\r\nSet {label} ({min}..{max}); Enter apply, Esc cancel\r\n> {input}"
-            )),
-            ResetColor
-        )?;
-        stdout.flush()?;
-
-        if let Event::Key(key) = event::read()?
-            && is_press(key)
-        {
-            match key.code {
-                KeyCode::Enter => {
-                    if let Ok(value) = input.parse::<usize>() {
-                        return Ok(Some(value.clamp(min, max)));
-                    }
-                }
-                KeyCode::Esc => return Ok(None),
-                KeyCode::Backspace => {
-                    input.pop();
-                }
-                KeyCode::Char(ch) if ch.is_ascii_digit() && !(input == "0" && ch == '0') => {
-                    if input == "0" {
-                        input.clear();
-                    }
-                    input.push(ch);
-                }
-                _ => {}
-            }
-        }
-    }
-}
-
-fn evaluate_editor(stdout: &mut impl Write, editor: &mut Editor) -> io::Result<()> {
-    let matrix = compile_maze(&editor.maze);
-    let report_shape = (matrix.rows(), matrix.cols(), matrix.count_ones());
-    let evaluator = Arc::clone(&editor.evaluator);
-    let worker_evaluator = Arc::clone(&evaluator);
-    let cancel = Arc::new(AtomicBool::new(false));
-    let worker_cancel = Arc::clone(&cancel);
-    let (sender, receiver) = mpsc::channel();
-    let started = Instant::now();
-    let mut progress = ProgressSampler::default();
-
-    let handle = thread::spawn(move || {
-        let nimber = worker_evaluator.nimber_cancellable(&matrix, &worker_cancel);
-        let _ = sender.send(nimber);
-    });
-
-    let nimber = loop {
-        match receiver.try_recv() {
-            Ok(nimber) => break nimber,
-            Err(mpsc::TryRecvError::Disconnected) => {
-                handle.join().expect("evaluator worker panicked");
-                return Ok(());
-            }
-            Err(mpsc::TryRecvError::Empty) => {
-                render_editor(
-                    stdout,
-                    editor,
-                    Some((progress.sample(&evaluator), started.elapsed())),
-                )?;
-                if event::poll(SOLVER_REFRESH)?
-                    && let Event::Key(key) = event::read()?
-                    && is_press(key)
-                    && matches!(key.code, KeyCode::Esc | KeyCode::Char('x'))
-                {
-                    cancel.store(true, Ordering::Relaxed);
-                }
-            }
+/// Computes the nimber of the editor's maze. Returns whether the user asked
+/// to quit meanwhile.
+fn evaluate_editor(stdout: &mut impl Write, editor: &mut Editor) -> io::Result<bool> {
+    let compiled = match Compiled::new(&editor.maze) {
+        Ok(compiled) => compiled,
+        Err(too_many) => {
+            editor.nimber = Nimber::TooManyCells(too_many);
+            return Ok(false);
         }
     };
-
-    handle.join().expect("evaluator worker panicked");
-    if let Some(nimber) = nimber {
-        let cache = evaluator.cache_snapshot();
-        editor.last_evaluation = Some(EvaluationReport {
+    let started = Instant::now();
+    let shown: &Editor = editor;
+    let (result, quit) = run_solver(
+        stdout,
+        &shown.evaluator,
+        |cancel| analysis::nimber(&shown.evaluator, &compiled.position, cancel),
+        |stdout, progress| render_editor(stdout, shown, Some(progress)),
+    )?;
+    editor.nimber = match result {
+        Ok(nimber) => Nimber::Current(Report {
             nimber,
             elapsed: started.elapsed(),
-            matrix_rows: report_shape.0,
-            matrix_cols: report_shape.1,
-            matrix_nodes: report_shape.2,
-            cache_entries: cache.entries,
-            cache_bytes: cache.estimated_bytes,
-        });
-        editor.nimber_is_current = true;
-        editor.last_cancelled = false;
-    } else {
-        editor.nimber_is_current = false;
-        editor.last_cancelled = true;
-    }
-    Ok(())
+            cells: compiled.position.nodes().count_ones() as usize,
+            lines: compiled.position.lines().len(),
+            parts: compiled.position.parts().len(),
+        }),
+        Err(Cancelled) => Nimber::Cancelled,
+    };
+    Ok(quit)
 }
 
 enum PostGame {
@@ -716,22 +496,26 @@ enum PostGame {
 fn play_game(
     stdout: &mut impl Write,
     game: &mut Game,
-    solver: Arc<DfsSolver>,
-    solver_threads: usize,
+    evaluator: &Evaluator,
 ) -> io::Result<PostGame> {
     let mut selection = Selection::new();
     let mut last_space = None;
+    let mut random = Random::seeded_from_clock();
     let initial_maze = game.maze.clone();
-    let shows_solver_panel = game
+    let has_cpu = game
         .players
         .iter()
         .any(|player| player.kind == PlayerKind::SolverCpu);
 
     loop {
-        let panel = shows_solver_panel.then(|| SolverPanel {
-            status: "Solver cache",
-            progress: ProgressView::fresh(solver.progress()),
-            threads: solver_threads,
+        let panel = has_cpu.then(|| SolverPanel {
+            evaluator,
+            status: if game.maze.alive_count() > MAX_NODES {
+                "Too many live cells for the solver: the CPU plays randomly"
+            } else {
+                "Solver"
+            },
+            progress: None,
         });
         render(stdout, game, &selection, panel)?;
 
@@ -741,8 +525,7 @@ fn play_game(
             {
                 match key.code {
                     KeyCode::Char('r') => {
-                        let cpu = game.players[1].kind == PlayerKind::SolverCpu;
-                        *game = if cpu {
+                        *game = if has_cpu {
                             Game::human_vs_cpu_on(initial_maze.clone())
                         } else {
                             Game::human_vs_human_on(initial_maze.clone())
@@ -759,13 +542,7 @@ fn play_game(
         }
 
         if game.current_player().kind == PlayerKind::SolverCpu {
-            match run_cpu_turn(
-                stdout,
-                game,
-                &selection,
-                Arc::clone(&solver),
-                solver_threads,
-            )? {
+            match run_cpu_turn(stdout, game, &selection, evaluator, &mut random)? {
                 CpuTurn::Played => {}
                 CpuTurn::Cancelled => return Ok(PostGame::Menu),
                 CpuTurn::Quit => return Ok(PostGame::Quit),
@@ -803,11 +580,6 @@ fn play_game(
                         last.at.elapsed() <= DOUBLE_SPACE_WINDOW && last.corridor == corridor
                     });
                     if is_double_space {
-                        let panel = shows_solver_panel.then(|| SolverPanel {
-                            status: "Solver cache",
-                            progress: ProgressView::fresh(solver.progress()),
-                            threads: solver_threads,
-                        });
                         let select = last_space
                             .as_ref()
                             .map(|last| last.sweep_select)
@@ -843,11 +615,12 @@ fn play_game(
     }
 }
 
+/// The solver status shown below the board in games against the CPU.
 #[derive(Clone, Copy)]
-struct SolverPanel {
-    status: &'static str,
-    progress: ProgressView,
-    threads: usize,
+struct SolverPanel<'a> {
+    evaluator: &'a Evaluator,
+    status: &'a str,
+    progress: Option<&'a Progress>,
 }
 
 enum CpuTurn {
@@ -860,81 +633,45 @@ fn run_cpu_turn(
     stdout: &mut impl Write,
     game: &mut Game,
     selection: &Selection,
-    solver: Arc<DfsSolver>,
-    solver_threads: usize,
+    evaluator: &Evaluator,
+    random: &mut Random,
 ) -> io::Result<CpuTurn> {
-    let maze = game.maze.clone();
-    let cancel = Arc::new(AtomicBool::new(false));
-    let worker_cancel = Arc::clone(&cancel);
-    let worker_solver = Arc::clone(&solver);
-    let (sender, receiver) = mpsc::channel();
-    let started = Instant::now();
-    let mut progress = ProgressSampler::default();
-
-    let handle = thread::spawn(move || {
-        let result = solver_move_cancellable(&maze, &worker_solver, &worker_cancel);
-        let _ = sender.send(result);
-    });
-
-    let result = loop {
-        match receiver.try_recv() {
-            Ok(result) => break result,
-            Err(mpsc::TryRecvError::Disconnected) => {
-                handle.join().expect("CPU solver worker panicked");
-                return Ok(CpuTurn::Cancelled);
-            }
-            Err(mpsc::TryRecvError::Empty) => {
-                let status = if cancel.load(Ordering::Relaxed) {
-                    "CPU cancelling..."
-                } else {
-                    "CPU thinking... Esc/x: cancel"
-                };
-                render(
-                    stdout,
-                    game,
-                    selection,
-                    Some(SolverPanel {
+    let movement = match Compiled::new(&game.maze) {
+        Err(_) => random_move(&game.maze, random),
+        Ok(compiled) => {
+            let shown: &Game = game;
+            let (result, quit) = run_solver(
+                stdout,
+                evaluator,
+                |cancel| compiled.bot_move(evaluator, cancel),
+                |stdout, progress| {
+                    let status = if progress.cancelling {
+                        "CPU cancelling..."
+                    } else {
+                        "CPU thinking...  Esc/x: cancel"
+                    };
+                    let panel = SolverPanel {
+                        evaluator,
                         status,
-                        progress: progress.sample(&solver),
-                        threads: solver_threads,
-                    }),
-                )?;
-                queue!(
-                    stdout,
-                    Print(format!("CPU turn elapsed: {:.2?}\r\n", started.elapsed()))
-                )?;
-                stdout.flush()?;
-
-                if event::poll(SOLVER_REFRESH)?
-                    && let Event::Key(key) = event::read()?
-                    && is_press(key)
-                {
-                    match key.code {
-                        KeyCode::Esc | KeyCode::Char('x') => {
-                            cancel.store(true, Ordering::Relaxed);
-                        }
-                        KeyCode::Char('q') => {
-                            cancel.store(true, Ordering::Relaxed);
-                            handle.join().expect("CPU solver worker panicked");
-                            return Ok(CpuTurn::Quit);
-                        }
-                        _ => {}
-                    }
-                }
+                        progress: Some(progress),
+                    };
+                    render(stdout, shown, selection, Some(panel))
+                },
+            )?;
+            if quit {
+                return Ok(CpuTurn::Quit);
+            }
+            match result {
+                Ok(movement) => movement,
+                Err(Cancelled) => return Ok(CpuTurn::Cancelled),
             }
         }
     };
-
-    handle.join().expect("CPU solver worker panicked");
-    match result {
-        SolverMoveResult::Move(movement) => {
-            game.play(movement)
-                .expect("the solver CPU must generate a legal move");
-            Ok(CpuTurn::Played)
-        }
-        SolverMoveResult::NoMove => Ok(CpuTurn::Played),
-        SolverMoveResult::Cancelled => Ok(CpuTurn::Cancelled),
+    if let Some(movement) = movement {
+        game.play(movement)
+            .expect("the CPU must generate a legal move");
     }
+    Ok(CpuTurn::Played)
 }
 
 fn animate_corridor_sweep(
@@ -965,11 +702,19 @@ fn is_press(key: KeyEvent) -> bool {
     matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat)
 }
 
+fn player_color(player: usize) -> Color {
+    if player == 0 {
+        Color::Cyan
+    } else {
+        Color::Magenta
+    }
+}
+
 fn render(
     stdout: &mut impl Write,
     game: &Game,
     selection: &Selection,
-    solver_panel: Option<SolverPanel>,
+    solver: Option<SolverPanel>,
 ) -> io::Result<()> {
     queue!(stdout, MoveTo(0, 0), Clear(ClearType::All))?;
 
@@ -985,11 +730,7 @@ fn render(
         queue!(
             stdout,
             Print("Turn: "),
-            SetForegroundColor(if game.turn == 0 {
-                Color::Cyan
-            } else {
-                Color::Magenta
-            }),
+            SetForegroundColor(player_color(game.turn)),
             Print(&game.current_player().name),
             ResetColor,
             Print(format!(
@@ -1008,11 +749,7 @@ fn render(
         queue!(
             stdout,
             Print("\r\n"),
-            SetForegroundColor(if *player == 0 {
-                Color::Cyan
-            } else {
-                Color::Magenta
-            }),
+            SetForegroundColor(player_color(*player)),
             Print(&game.players[*player].name),
             ResetColor,
             Print(format!(
@@ -1024,30 +761,52 @@ fn render(
         )?;
     }
 
-    if let Some(panel) = solver_panel {
+    if let Some(panel) = solver {
         queue!(
             stdout,
             Print("\r\n\r\n"),
             Print(panel.status),
-            Print(format!("    threads: {}", panel.threads)),
             Print("\r\n")
         )?;
-        render_progress(stdout, panel.progress)?;
+        render_stats(stdout, panel.evaluator, panel.progress)?;
     }
 
     stdout.flush()
 }
 
+/// One line of solver statistics, with rates while a solver runs.
+fn render_stats(
+    stdout: &mut impl Write,
+    evaluator: &Evaluator,
+    progress: Option<&Progress>,
+) -> io::Result<()> {
+    let stats = evaluator.stats();
+    queue!(
+        stdout,
+        Print(format!(
+            "threads {}  cached {}  expanded {}",
+            evaluator.threads(),
+            stats.cached,
+            stats.expanded
+        ))
+    )?;
+    if let Some(progress) = progress {
+        queue!(
+            stdout,
+            Print(format!(
+                "  {:.0} expansions/s  elapsed {:.2?}",
+                progress.rate, progress.elapsed
+            ))
+        )?;
+    }
+    queue!(stdout, Print("\r\n"))
+}
+
 fn render_editor(
     stdout: &mut impl Write,
     editor: &Editor,
-    computing: Option<(ProgressView, Duration)>,
+    computing: Option<&Progress>,
 ) -> io::Result<()> {
-    let cache_label = if stats_collection_enabled() {
-        editor.evaluator.cache_len().to_string()
-    } else {
-        "hidden".to_owned()
-    };
     queue!(
         stdout,
         MoveTo(0, 0),
@@ -1056,85 +815,69 @@ fn render_editor(
         Print("NIM LIGHT — editor\r\n"),
         ResetColor,
         Print(format!(
-            "{}×{}  target: {}  nodes: {}  threads: {}  shards: {}  symmetry: {}  cache: {}\r\n",
+            "{}×{}  target: {}  nodes: {}\r\n",
             editor.maze.rows(),
             editor.maze.cols(),
             editor.target.name(),
             editor.maze.alive_count(),
-            editor.solver_threads,
-            editor.cache_shards,
-            if editor.symmetry_enabled { "on" } else { "off" },
-            cache_label
         )),
         Print("Move arrows/hjkl · Tab target · Space toggle · n nimber · c clear cache\r\n"),
-        Print(
-            "S save cache · L load cache · t threads · s shards · y symmetry · +/- rows · </> cols\r\n"
-        ),
+        Print("S save cache · L load cache · [/] threads · +/- rows · </> cols\r\n"),
         Print("r demo · o open · m/Esc menu · q quit\r\n\r\n")
     )?;
 
     render_editor_maze(stdout, editor)?;
     queue!(stdout, Print("\r\n"))?;
 
-    if let Some((progress, elapsed)) = computing {
-        queue!(
-            stdout,
-            SetForegroundColor(Color::Yellow),
-            Print("Computing nimber...\r\n"),
-            ResetColor,
-            Print(format!("elapsed: {:.2?}    Esc/x: cancel\r\n", elapsed))
-        )?;
-        render_progress(stdout, progress)?;
-    } else if editor.last_cancelled {
-        queue!(
-            stdout,
-            SetForegroundColor(Color::Yellow),
-            Print("nimber: cancelled; completed cache entries were kept\r\n"),
-            ResetColor
-        )?;
-    } else if let Some(report) = editor.last_evaluation {
-        if editor.nimber_is_current {
-            queue!(
-                stdout,
-                SetForegroundColor(if report.nimber == 0 {
-                    Color::Green
-                } else {
-                    Color::Magenta
-                }),
-                Print(format!("nimber: {}\r\n", report.nimber)),
-                ResetColor
-            )?;
-        } else {
-            queue!(
-                stdout,
-                SetForegroundColor(Color::DarkGrey),
-                Print(format!(
-                    "nimber: stale after edits; previous value was {}\r\n",
-                    report.nimber
-                )),
-                ResetColor
-            )?;
-        }
-        queue!(
-            stdout,
-            Print(format!(
-                "previous compiled matrix: {} × {} with {} nodes\r\n",
-                report.matrix_rows, report.matrix_cols, report.matrix_nodes
-            )),
-            Print(format!("elapsed: {:.2?}\r\n", report.elapsed)),
-            Print(format!(
-                "cache: {} entries (~{})\r\n",
-                report.cache_entries,
-                format_bytes(report.cache_bytes)
-            ))
-        )?;
-    } else {
-        queue!(
-            stdout,
-            Print("nimber: not computed for this edit state\r\n")
-        )?;
-    }
-    if let Some(status) = &editor.cache_status {
+    let (color, line) = match (computing, &editor.nimber) {
+        (Some(progress), _) if progress.cancelling => (Color::Yellow, "Cancelling...".to_owned()),
+        (Some(_), _) => (
+            Color::Yellow,
+            "Computing nimber...  Esc/x: cancel".to_owned(),
+        ),
+        (None, Nimber::Unknown) => (
+            Color::Reset,
+            "nimber: not computed for this edit state".to_owned(),
+        ),
+        (None, Nimber::Current(report)) => (
+            if report.nimber == 0 {
+                Color::Green
+            } else {
+                Color::Magenta
+            },
+            format!(
+                "nimber: {}\r\n{} nodes, {} lines, {} part{}; solved in {:.2?}",
+                report.nimber,
+                report.cells,
+                report.lines,
+                report.parts,
+                if report.parts == 1 { "" } else { "s" },
+                report.elapsed
+            ),
+        ),
+        (None, Nimber::Stale(report)) => (
+            Color::DarkGrey,
+            format!(
+                "nimber: stale after edits; previous value was {}",
+                report.nimber
+            ),
+        ),
+        (None, Nimber::Cancelled) => (
+            Color::Yellow,
+            "nimber: cancelled; finished cache entries were kept".to_owned(),
+        ),
+        (None, Nimber::TooManyCells(too_many)) => (Color::Yellow, format!("nimber: {too_many}")),
+    };
+    queue!(
+        stdout,
+        SetForegroundColor(color),
+        Print(line),
+        ResetColor,
+        Print("\r\n")
+    )?;
+    render_stats(stdout, &editor.evaluator, computing)?;
+
+    if let Some(status) = &editor.status {
         queue!(
             stdout,
             SetForegroundColor(Color::DarkGrey),
@@ -1144,108 +887,6 @@ fn render_editor(
     }
 
     stdout.flush()
-}
-
-fn render_progress(stdout: &mut impl Write, view: ProgressView) -> io::Result<()> {
-    let progress = view.progress;
-    if !stats_collection_enabled() {
-        return queue!(
-            stdout,
-            Print(format!(
-                "elapsed {:.2?}  detailed solver stats disabled in this benchmark build\r\n",
-                progress.elapsed
-            ))
-        );
-    }
-    let stats = progress.stats;
-    let busy = stats.processing_hits.max(1) as f64;
-    let deferral_rate = stats.group_deferrals as f64 * 100.0 / busy;
-    let forced_rate = stats.forced_duplicate_evaluations as f64 * 100.0 / busy;
-    let resolved_rate = stats.deferred_resolved as f64 * 100.0 / busy;
-    let groups = stats.successor_groups_started.max(1) as f64;
-    let avg_group_size = stats.successor_group_successors as f64 / groups;
-    let new_group_rate = stats.successor_groups_with_new_claim as f64 * 100.0 / groups;
-    let busy_group_rate = stats.successor_groups_with_busy as f64 * 100.0 / groups;
-    let revisit_busy_rate = if stats.group_revisits == 0 {
-        0.0
-    } else {
-        stats.successor_revisit_groups_with_busy as f64 * 100.0 / stats.group_revisits as f64
-    };
-    let estimated_bytes = if progress.estimated_cache_bytes == 0 && view.profile_age.is_none() {
-        "~n/a".to_owned()
-    } else if let Some(age) = view.profile_age {
-        format!(
-            "~{}, sampled {:.0}s ago",
-            format_bytes(progress.estimated_cache_bytes),
-            age.as_secs_f64()
-        )
-    } else {
-        format!("~{}", format_bytes(progress.estimated_cache_bytes))
-    };
-    queue!(
-        stdout,
-        Print(format!(
-            "evals {}  unique {}  done {}  hits {}  cache {}+{} ({})\r\n",
-            stats.evaluation_attempts,
-            stats.unique_positions_claimed,
-            stats.completed_positions,
-            stats.completed_cache_hits,
-            progress.cache_done_entries,
-            progress.cache_processing_entries,
-            estimated_bytes
-        )),
-        Print(format!(
-            "busy {}  resolved {} ({:.1}%)  forced {} ({:.1}%)  symmetry {}\r\n",
-            stats.processing_hits,
-            stats.deferred_resolved,
-            resolved_rate,
-            stats.forced_duplicate_evaluations,
-            forced_rate,
-            stats.symmetry_zero_certificates
-        )),
-        Print(format!(
-            "coop regions {}  workers {}  descents {}  deferrals {} ({:.1}% of busy)  revisits {}\r\n",
-            stats.cooperative_regions,
-            stats.cooperative_worker_entries,
-            stats.deferred_descents,
-            stats.group_deferrals,
-            deferral_rate,
-            stats.group_revisits
-        )),
-        Print(format!(
-            "active workers {:.1}/{}  groups {} avg {:.1}  new {:.1}% busy {:.1}% revisit-busy {:.1}%\r\n",
-            progress.time_weighted_active_workers,
-            stats.max_active_workers,
-            stats.successor_groups_started,
-            avg_group_size,
-            new_group_rate,
-            busy_group_rate,
-            revisit_busy_rate
-        )),
-        Print(format!(
-            "{:.0} eval/s  {:.0} unique/s  {:.0} hit/s  uptime {:.2?}\r\n",
-            progress.evaluations_per_second,
-            progress.unique_positions_per_second,
-            progress.cache_hits_per_second,
-            progress.elapsed
-        ))
-    )
-}
-
-fn format_bytes(bytes: usize) -> String {
-    const KIB: f64 = 1024.0;
-    const MIB: f64 = KIB * 1024.0;
-    const GIB: f64 = MIB * 1024.0;
-    let bytes = bytes as f64;
-    if bytes >= GIB {
-        format!("{:.1} GiB", bytes / GIB)
-    } else if bytes >= MIB {
-        format!("{:.1} MiB", bytes / MIB)
-    } else if bytes >= KIB {
-        format!("{:.1} KiB", bytes / KIB)
-    } else {
-        format!("{} B", bytes as usize)
-    }
 }
 
 fn render_editor_maze(stdout: &mut impl Write, editor: &Editor) -> io::Result<()> {
@@ -1425,19 +1066,4 @@ fn render_horizontal_boundary(
         queue!(stdout, Print(if wall { "───" } else { "   " }), Print("+"))?;
     }
     queue!(stdout, Print("\r\n"))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::cache_shards_for_threads;
-
-    #[test]
-    fn cache_shards_scale_with_solver_threads() {
-        assert_eq!(cache_shards_for_threads(1), 64);
-        assert_eq!(cache_shards_for_threads(6), 64);
-        assert_eq!(cache_shards_for_threads(16), 128);
-        assert_eq!(cache_shards_for_threads(64), 2048);
-        assert_eq!(cache_shards_for_threads(100), 4096);
-        assert_eq!(cache_shards_for_threads(128), 4096);
-    }
 }
