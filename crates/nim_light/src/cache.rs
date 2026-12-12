@@ -1,8 +1,8 @@
 //! Saving and loading the solver cache.
 //!
-//! The format is little endian: the magic `NIMCACH3`, the entry count as a
-//! `u64`, then per entry its nimber as a `u64`, the number of words of its
-//! [`Part`] as a `u64` and those words.
+//! The format is little endian: the magic `NIMCACH4`, the entry count as a
+//! `u64`, then per entry the two words of its part's [`Fingerprint`] and its
+//! nimber as a `u32`.
 
 use std::{
     fs::File,
@@ -10,9 +10,9 @@ use std::{
     path::Path,
 };
 
-use taking_game::{Evaluator, Part};
+use taking_game::{Evaluator, Fingerprint};
 
-const MAGIC: &[u8; 8] = b"NIMCACH3";
+const MAGIC: &[u8; 8] = b"NIMCACH4";
 
 /// Writes every cached nimber to `path`, returning the entry count.
 pub fn save(evaluator: &Evaluator, path: impl AsRef<Path>) -> io::Result<usize> {
@@ -31,12 +31,10 @@ pub fn write(evaluator: &Evaluator, out: &mut impl Write) -> io::Result<usize> {
     let entries = evaluator.entries();
     out.write_all(MAGIC)?;
     out.write_all(&(entries.len() as u64).to_le_bytes())?;
-    for (part, nimber) in &entries {
-        out.write_all(&(*nimber as u64).to_le_bytes())?;
-        out.write_all(&(part.words().len() as u64).to_le_bytes())?;
-        for word in part.words() {
-            out.write_all(&word.to_le_bytes())?;
-        }
+    for (Fingerprint([a, b]), nimber) in &entries {
+        out.write_all(&a.to_le_bytes())?;
+        out.write_all(&b.to_le_bytes())?;
+        out.write_all(&(*nimber as u32).to_le_bytes())?;
     }
     Ok(entries.len())
 }
@@ -52,20 +50,18 @@ pub fn read(evaluator: &Evaluator, input: &mut impl Read) -> io::Result<usize> {
     let count = read_u64(input)?;
     let mut entries = Vec::new();
     for _ in 0..count {
-        let nimber = read_u64(input)?;
-        let words = (0..read_u64(input)?)
-            .map(|_| read_u64(input))
-            .collect::<io::Result<Vec<u64>>>()?;
-        let part = Part::from_words(&words).ok_or_else(|| invalid("corrupt cache entry"))?;
-        // The evaluator stores nimbers as u32, reserving u32::MAX.
-        let nimber = u32::try_from(nimber)
-            .ok()
-            .filter(|&nimber| nimber != u32::MAX)
-            .ok_or_else(|| invalid("nimber out of range"))?;
-        entries.push((part, nimber as usize));
+        let key = Fingerprint([read_u64(input)?, read_u64(input)?]);
+        let mut nimber = [0; 4];
+        input.read_exact(&mut nimber)?;
+        // The evaluator reserves u32::MAX.
+        let nimber = u32::from_le_bytes(nimber);
+        if nimber == u32::MAX {
+            return Err(invalid("nimber out of range"));
+        }
+        entries.push((key, nimber as usize));
     }
-    for (part, nimber) in entries {
-        evaluator.insert(part, nimber);
+    for (key, nimber) in entries {
+        evaluator.insert(key, nimber);
     }
     Ok(count as usize)
 }
@@ -109,7 +105,7 @@ mod tests {
         write(&evaluator, &mut bytes).unwrap();
 
         let fresh = Evaluator::with_threads(1);
-        assert!(read(&fresh, &mut &b"NIMCACH2\0\0\0\0\0\0\0\0"[..]).is_err());
+        assert!(read(&fresh, &mut &b"NIMCACH3\0\0\0\0\0\0\0\0"[..]).is_err());
         assert!(read(&fresh, &mut &bytes[..bytes.len() - 1]).is_err());
         assert_eq!(fresh.stats().cached, 0);
     }

@@ -8,6 +8,12 @@ use crate::{Component, cancel_pairs};
 pub struct Kayles(pub usize);
 
 impl Component for Kayles {
+    type Key = usize;
+
+    fn key(&self) -> usize {
+        self.0
+    }
+
     fn options(&self) -> Vec<Vec<Self>> {
         let n = self.0;
         let mut options = Vec::new();

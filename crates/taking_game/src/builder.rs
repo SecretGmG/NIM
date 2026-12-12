@@ -135,7 +135,10 @@ mod tests {
         assert_eq!(triangle.lines().len(), 9 - 3); // single-node lines are contained
         assert_eq!(Builder::complete_graph(5).build().lines().len(), 10);
         assert_eq!(Builder::hyper_cube(3, 3).build().lines().len(), 27);
-        let sum = Builder::heap(2).sum(&Builder::heap(3)).build();
+        let sum = Builder::heap(2).sum(&Builder::kayles(3)).build();
         assert_eq!(sum.parts().len(), 2);
+        // Heaps merge into one heap of their nim-sum.
+        let heaps = Builder::heap(2).sum(&Builder::heap(3)).build();
+        assert_eq!(heaps.parts(), vec![crate::Part::heap(1)]);
     }
 }

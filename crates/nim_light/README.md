@@ -62,7 +62,7 @@ second and the elapsed time. Cancelling keeps every finished cache entry.
 
 ## Cache file format
 
-`nim_light.cache` is little endian: the magic `NIMCACH3`, the entry count as a
-`u64`, then for each entry its nimber, the number of words of its canonical
-`taking_game::Part` and those words, all as `u64`. Loading reads the whole file
-before inserting anything, so a corrupt file leaves the cache untouched.
+`nim_light.cache` is little endian: the magic `NIMCACH4`, the entry count as a
+`u64`, then for each entry the 128-bit `taking_game::Fingerprint` of its
+canonical part as two `u64`s and its nimber as a `u32`. Loading reads the whole
+file before inserting anything, so a corrupt file leaves the cache untouched.

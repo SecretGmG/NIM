@@ -6,42 +6,47 @@
 //! which is still present and disjoint from `S`, restoring a `σ`-symmetric
 //! position. The second player therefore makes the last move: nimber zero.
 
-use crate::{Nodes, canon::refine_stable, nodes_iter};
+use crate::{canon::Shape, label::stable_colours, nodes_iter};
 
 /// Backtracking steps before giving up (the answer is then "not proven").
 const BUDGET: usize = 4096;
 const UNMAPPED: u8 = u8::MAX;
 
-/// Whether the part with `lines` over nodes `0..n` has a mirror strategy.
-pub(crate) fn has_mirror(n: usize, lines: &[Nodes]) -> bool {
-    if n % 2 == 1 || lines.len() % 2 == 1 {
+/// Whether `shape` has a mirror strategy.
+///
+/// Twins lie on the same lines, so σ never maps a node to its twin; it maps
+/// whole twin classes onto equally large classes. The search therefore runs
+/// on classes, as the nodes of a hypergraph whose lines are sets of classes.
+pub(crate) fn has_mirror(shape: &Shape) -> bool {
+    let k = shape.classes.len();
+    if shape.lines % 2 == 1 || k % 2 == 1 {
         return false;
     }
-    // σ preserves colours and pairs up distinct lines, so every colour class
-    // of nodes and of lines must have even size.
-    let (node_colors, line_colors) = refine_stable(n, lines);
-    if !classes_are_even(&node_colors) || !classes_are_even(&line_colors) {
+    // σ preserves colours (which include class sizes) and pairs up distinct
+    // lines and classes, so every colour class must have even size.
+    let (line_colours, class_colours, lines) = stable_colours(shape.lines, &shape.classes);
+    if !classes_are_even(&line_colours) || !classes_are_even(&class_colours) {
         return false;
     }
-
-    let mut neighbours = vec![0 as Nodes; n];
-    let mut lines_through = vec![Vec::new(); n];
+    let lines = &lines;
+    let mut neighbours = vec![0u128; k];
+    let mut lines_through = vec![Vec::new(); k];
     for (i, &line) in lines.iter().enumerate() {
-        for node in nodes_iter(line) {
-            neighbours[node] |= line;
-            lines_through[node].push(i);
+        for class in nodes_iter(line) {
+            neighbours[class] |= line;
+            lines_through[class].push(i);
         }
     }
-    let mut sorted = lines.to_vec();
+    let mut sorted = lines.clone();
     sorted.sort_unstable();
 
     let mut search = Search {
         lines,
         sorted,
-        colors: node_colors,
+        colors: class_colours,
         neighbours,
         lines_through,
-        map: vec![UNMAPPED; n],
+        map: vec![UNMAPPED; k],
         budget: BUDGET,
     };
     search.extend()
@@ -56,10 +61,10 @@ fn classes_are_even(colors: &[u64]) -> bool {
 }
 
 struct Search<'a> {
-    lines: &'a [Nodes],
-    sorted: Vec<Nodes>,
+    lines: &'a [u128],
+    sorted: Vec<u128>,
     colors: Vec<u64>,
-    neighbours: Vec<Nodes>,
+    neighbours: Vec<u128>,
     lines_through: Vec<Vec<usize>>,
     map: Vec<u8>,
     budget: usize,
@@ -116,12 +121,12 @@ impl Search<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Builder;
+    use crate::{Builder, Nodes};
 
     fn mirror(builder: Builder) -> bool {
         let parts = builder.build().parts();
         assert_eq!(parts.len(), 1);
-        has_mirror(parts[0].node_count(), &parts[0].lines())
+        has_mirror(&parts[0].shape())
     }
 
     #[test]
@@ -195,9 +200,9 @@ mod tests {
             let position = crate::Position::new(lines);
             for part in position.parts() {
                 let lines = part.lines();
-                if has_mirror(part.node_count(), &lines) {
+                if has_mirror(&part.shape()) {
                     found += 1;
-                    let nimbers = brute_force(part.node_count(), &lines);
+                    let nimbers = brute_force(part.node_count() as usize, &lines);
                     assert_eq!(nimbers[nimbers.len() - 1], 0, "{part:?}");
                 }
             }

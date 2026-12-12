@@ -27,11 +27,15 @@ use rayon::{ThreadPool, ThreadPoolBuilder, prelude::*};
 use cache::{Cache, Probe};
 
 /// One independent part of an impartial game.
-///
-/// Components are used as cache keys, so two components should compare equal
-/// whenever they are known to be the same game. Canonical forms make the cache
-/// far more effective but are not required for correctness.
-pub trait Component: Clone + Eq + Hash + Send + Sync {
+pub trait Component: Clone + Send + Sync {
+    /// What the cache stores a component under.
+    type Key: Copy + Eq + Hash + Send + Sync;
+
+    /// The cache key. Components with equal keys must be the same game;
+    /// keys that are equal whenever the games are (canonical forms) make
+    /// the cache far more effective but are not required for correctness.
+    fn key(&self) -> Self::Key;
+
     /// All options of this component. Each option is the disjunctive sum of
     /// the listed components; the empty sum is the terminal position.
     fn options(&self) -> Vec<Vec<Self>>;
@@ -83,8 +87,8 @@ pub struct Stats {
 }
 
 /// Memoised, multi-threaded nimber computation for one component type.
-pub struct Evaluator<C> {
-    cache: Cache<C>,
+pub struct Evaluator<C: Component> {
+    cache: Cache<C::Key>,
     pool: ThreadPool,
     parallel_depth: usize,
     expanded: AtomicUsize,
@@ -146,7 +150,12 @@ impl<C: Component> Evaluator<C> {
     /// The nimber of the sum of `parts` if every part is already cached.
     pub fn cached_nimber(&self, parts: &[C]) -> Option<usize> {
         parts.iter().try_fold(0, |nimber, part| {
-            Some(nimber ^ part.known_nimber().or_else(|| self.cache.get(part))?)
+            Some(
+                nimber
+                    ^ part
+                        .known_nimber()
+                        .or_else(|| self.cache.get(&part.key()))?,
+            )
         })
     }
 
@@ -167,14 +176,15 @@ impl<C: Component> Evaluator<C> {
         }
     }
 
-    /// Every cached component with its nimber, e.g. for persisting the cache.
-    pub fn entries(&self) -> Vec<(C, usize)> {
+    /// The key of every cached component with its nimber, e.g. for
+    /// persisting the cache.
+    pub fn entries(&self) -> Vec<(C::Key, usize)> {
         self.cache.entries()
     }
 
     /// Records a known nimber, e.g. when restoring a persisted cache.
-    pub fn insert(&self, component: C, nimber: usize) {
-        self.cache.publish(component, nimber);
+    pub fn insert(&self, key: C::Key, nimber: usize) {
+        self.cache.publish(key, nimber);
     }
 }
 
@@ -194,7 +204,7 @@ fn default_parallel_depth(threads: usize) -> usize {
     }
 }
 
-struct Search<'a, C> {
+struct Search<'a, C: Component> {
     eval: &'a Evaluator<C>,
     cancel: &'a AtomicBool,
 }
@@ -226,16 +236,17 @@ impl<C: Component> Search<'_, C> {
         if let Some(nimber) = component.known_nimber() {
             return Ok(Some(nimber));
         }
-        match self.eval.cache.claim(component) {
+        let key = component.key();
+        match self.eval.cache.claim(key) {
             Probe::Done(nimber) => Ok(Some(nimber)),
             Probe::Busy => Ok(None),
             Probe::Claimed => match self.expand(component, depth) {
                 Ok(nimber) => {
-                    self.eval.cache.publish(component.clone(), nimber);
+                    self.eval.cache.publish(key, nimber);
                     Ok(Some(nimber))
                 }
                 Err(cancelled) => {
-                    self.eval.cache.release(component);
+                    self.eval.cache.release(&key);
                     Err(cancelled)
                 }
             },
@@ -248,7 +259,7 @@ impl<C: Component> Search<'_, C> {
         }
         self.eval.duplicated.fetch_add(1, Ordering::Relaxed);
         let nimber = self.expand(component, depth)?;
-        self.eval.cache.publish(component.clone(), nimber);
+        self.eval.cache.publish(component.key(), nimber);
         Ok(nimber)
     }
 

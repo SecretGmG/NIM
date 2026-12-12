@@ -1,4 +1,4 @@
-//! A sharded map from components to nimbers that also tracks components
+//! A sharded map from component keys to nimbers that also tracks components
 //! currently being expanded.
 
 use std::{
@@ -24,12 +24,12 @@ pub(crate) enum Probe {
     Done(usize),
 }
 
-pub(crate) struct Cache<C> {
-    shards: Box<[Mutex<HashMap<C, u32, FxBuildHasher>>]>,
+pub(crate) struct Cache<K> {
+    shards: Box<[Mutex<HashMap<K, u32, FxBuildHasher>>]>,
     done: AtomicUsize,
 }
 
-impl<C: Eq + Hash + Clone> Cache<C> {
+impl<K: Copy + Eq + Hash> Cache<K> {
     pub fn new() -> Self {
         Self {
             shards: (0..SHARDS).map(|_| Mutex::default()).collect(),
@@ -37,47 +37,47 @@ impl<C: Eq + Hash + Clone> Cache<C> {
         }
     }
 
-    fn shard(&self, component: &C) -> MutexGuard<'_, HashMap<C, u32, FxBuildHasher>> {
+    fn shard(&self, key: &K) -> MutexGuard<'_, HashMap<K, u32, FxBuildHasher>> {
         // The maps index buckets with the low bits and tag them with the top
         // bits of the same hash, so shards are chosen from the middle bits.
-        let hash = FxBuildHasher.hash_one(component);
+        let hash = FxBuildHasher.hash_one(key);
         self.shards[(hash >> 32) as usize % SHARDS]
             .lock()
             .expect("cache shard poisoned")
     }
 
-    pub fn claim(&self, component: &C) -> Probe {
-        let mut shard = self.shard(component);
-        match shard.get(component) {
+    pub fn claim(&self, key: K) -> Probe {
+        let mut shard = self.shard(&key);
+        match shard.get(&key) {
             Some(&BUSY) => Probe::Busy,
             Some(&nimber) => Probe::Done(nimber as usize),
             None => {
-                shard.insert(component.clone(), BUSY);
+                shard.insert(key, BUSY);
                 Probe::Claimed
             }
         }
     }
 
-    pub fn get(&self, component: &C) -> Option<usize> {
-        match self.shard(component).get(component) {
+    pub fn get(&self, key: &K) -> Option<usize> {
+        match self.shard(key).get(key) {
             Some(&BUSY) | None => None,
             Some(&nimber) => Some(nimber as usize),
         }
     }
 
-    pub fn publish(&self, component: C, nimber: usize) {
+    pub fn publish(&self, key: K, nimber: usize) {
         let nimber = u32::try_from(nimber).expect("nimber exceeds u32");
         assert_ne!(nimber, BUSY, "nimber exceeds u32");
-        if let None | Some(BUSY) = self.shard(&component).insert(component, nimber) {
+        if let None | Some(BUSY) = self.shard(&key).insert(key, nimber) {
             self.done.fetch_add(1, Ordering::Relaxed);
         }
     }
 
     /// Drops the claim of an abandoned (cancelled) expansion.
-    pub fn release(&self, component: &C) {
-        let mut shard = self.shard(component);
-        if shard.get(component) == Some(&BUSY) {
-            shard.remove(component);
+    pub fn release(&self, key: &K) {
+        let mut shard = self.shard(key);
+        if shard.get(key) == Some(&BUSY) {
+            shard.remove(key);
         }
     }
 
@@ -92,7 +92,7 @@ impl<C: Eq + Hash + Clone> Cache<C> {
         self.done.store(0, Ordering::Relaxed);
     }
 
-    pub fn entries(&self) -> Vec<(C, usize)> {
+    pub fn entries(&self) -> Vec<(K, usize)> {
         let mut entries = Vec::new();
         for shard in &self.shards {
             let shard = shard.lock().expect("cache shard poisoned");
@@ -100,7 +100,7 @@ impl<C: Eq + Hash + Clone> Cache<C> {
                 shard
                     .iter()
                     .filter(|&(_, &nimber)| nimber != BUSY)
-                    .map(|(component, &nimber)| (component.clone(), nimber as usize)),
+                    .map(|(&key, &nimber)| (key, nimber as usize)),
             );
         }
         entries

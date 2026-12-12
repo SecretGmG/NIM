@@ -28,12 +28,19 @@ The studio needs Rust 1.97.1 or newer (Bevy 0.20).
 ## How the solver works
 
 A position splits into connected parts whose nimbers XOR together; equal parts
-cancel. Each part is put in a canonical form (colour refinement on the
-node–line incidence graph, stored as the sorted line sets of its nodes, with
-individualisation for lines refinement cannot separate) and cached. Nodes on
-exactly the same lines are interchangeable, so only one move per "how many of
-each twin class" is generated. Parts with a line-preserving, fixed-point-free
-involution that moves every node off its own lines are won by the second
-player by mirroring, so they are recognised as nimber zero without search.
+cancel and single lines (Nim heaps) merge into one heap. Nodes on exactly the
+same lines are interchangeable, so a part is stored as its *twin classes*, each
+a line set with a count, and only one move per "how many of each class" is
+generated. Each part gets an exact canonical form by individualisation and
+refinement (as in nauty): colour refinement on the line–class incidence graph,
+then a search over the lines refinement cannot separate, pruned by the
+automorphisms it finds. Those automorphisms also prune moves: only one line
+per orbit is played, and a move is skipped when a symmetry maps it to a
+smaller one. The cache is keyed by a 128-bit fingerprint of the canonical form
+(collisions are possible in principle, at odds of about 1e-21 for a billion
+entries). A connected part may have at most 128 lines. Parts with a
+line-preserving, fixed-point-free involution that moves every node off its own
+lines are won by the second player by mirroring, so they are recognised as
+nimber zero without search.
 Correctness is cross-checked against exhaustive subset dynamic programming on
 grids, triangles, complete graphs, Kayles and random hypergraphs.

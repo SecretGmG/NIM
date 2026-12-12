@@ -1,10 +1,35 @@
-//! Move generation and canonical forms.
+//! Shapes, labelled positions and options.
 //!
-//! Canonicalisation is deliberately incomplete: isomorphic positions usually,
-//! but not always, get the same [`Part`]. Every step is an exact relabelling,
-//! so an imperfect canonical form only costs cache hits, never correctness.
+//! A connected part is handled as a [`Shape`]: its lines, and its nodes
+//! grouped into classes of twins (nodes on exactly the same lines), each given
+//! by the lines through it and its size. Twins are interchangeable, so the
+//! shape is all the game depends on, and a heap or a long arm costs one class
+//! however many nodes it has. [`label`](crate::label) turns shapes into
+//! canonical [`Part`]s.
 
-use crate::{Nodes, Part, first_nodes, nodes_iter, position::reduce};
+use crate::{
+    Lines, MAX_LINES, Nodes, Part,
+    label::{self, canonical, find, union},
+    nodes_iter,
+};
+
+/// A twin class: the lines through it and its number of nodes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Class {
+    pub lines: Lines,
+    pub count: u32,
+}
+
+/// A connected part over lines `0..lines`, with at most 128 classes of
+/// distinct lines.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Shape {
+    pub lines: usize,
+    pub classes: Vec<Class>,
+}
+
+// ---------------------------------------------------------------------------
+// Labelled positions
 
 /// Representative moves of reduced `lines` covering `nodes`.
 pub(crate) fn moves(nodes: Nodes, lines: &[Nodes]) -> Vec<Nodes> {
@@ -50,18 +75,36 @@ fn line_moves(line: Nodes, classes: &[Nodes], takes: &mut Vec<Nodes>) {
     }
 }
 
-/// The canonical parts of reduced `lines`, with equal pairs cancelled.
+/// The canonical parts of reduced, labelled `lines`, simplified by
+/// [`simplify`].
 pub(crate) fn parts(lines: &[Nodes]) -> Vec<Part> {
-    let mut parts: Vec<Part> = components(lines.to_vec())
-        .iter()
-        .map(|component| canonical(component))
-        .collect();
-    impartial::cancel_pairs(&mut parts);
+    let mut parts = Vec::new();
+    for component in labelled_components(lines.to_vec()) {
+        assert!(
+            component.len() <= MAX_LINES,
+            "a connected part has {} lines; at most {MAX_LINES} are supported",
+            component.len()
+        );
+        let mut through = [0 as Lines; crate::MAX_NODES];
+        for (i, &line) in component.iter().enumerate() {
+            nodes_iter(line).for_each(|node| through[node] |= 1 << i);
+        }
+        let nodes = component.iter().fold(0, |nodes, line| nodes | line);
+        let mut classes: Vec<Class> = nodes_iter(nodes)
+            .map(|node| Class {
+                lines: through[node],
+                count: 1,
+            })
+            .collect();
+        merge_twins(&mut classes);
+        parts.push(canonical(component.len(), &classes));
+    }
+    simplify(&mut parts);
     parts
 }
 
-/// Splits reduced lines into connected components.
-fn components(mut lines: Vec<Nodes>) -> Vec<Vec<Nodes>> {
+/// Splits lines into connected components.
+fn labelled_components(mut lines: Vec<Nodes>) -> Vec<Vec<Nodes>> {
     let mut components = Vec::new();
     while let Some(first) = lines.pop() {
         let mut nodes = first;
@@ -85,224 +128,280 @@ fn components(mut lines: Vec<Nodes>) -> Vec<Vec<Nodes>> {
     components
 }
 
-/// Rounds of tie-breaking between equally coloured nodes.
-const TIE_BREAK_ROUNDS: usize = 2;
-
-/// The canonical form of connected, reduced lines.
-///
-/// Nodes are ordered by their refined colour, and lines by colour and
-/// relabelled contents. Ties between nodes are then broken by the positions
-/// of the lines through them, which in turn depend on the node order.
-fn canonical(lines: &[Nodes]) -> Part {
-    let nodes = lines.iter().fold(0, |nodes, line| nodes | line);
-    let n = nodes.count_ones() as usize;
-    if lines.len() == 1 {
-        return Part::dual(1, &vec![1; n]);
-    }
-
-    let mut edges = lines.to_vec();
-    if nodes != first_nodes(n) {
-        let mut index = [0u8; 128];
-        for (i, node) in nodes_iter(nodes).enumerate() {
-            index[node] = i as u8;
-        }
-        edges.iter_mut().for_each(|e| *e = relabel(*e, &index));
-    }
-
-    let (node_keys, edge_keys) = refine(n, &edges, CANONICAL_ROUNDS);
-    if edges.len() > 128 {
-        return primal(n, &edges, &node_keys, &edge_keys);
-    }
-
-    dual(n, &edges, (node_keys, edge_keys), INDIVIDUALISE)
-}
-
-/// Levels of individualisation for lines that colour refinement cannot tell
-/// apart.
-const INDIVIDUALISE: usize = 1;
-
-/// The dual canonical form: only the order of the lines matters, as the nodes
-/// are then described by the (sorted) sets of line positions through them.
-///
-/// Lines are ordered by colour. If colours tie, each line of the smallest tied
-/// class is individualised in turn (up to `depth` levels deep), and the
-/// smallest resulting form is kept. Beyond that, ties are broken by the
-/// colours and line sets of the nodes on each line, which is cheap but not
-/// invariant.
-fn dual(n: usize, edges: &[Nodes], keys: (Vec<u64>, Vec<u64>), depth: usize) -> Part {
-    let (node_keys, edge_keys) = &keys;
-    let mut line_order: Vec<usize> = (0..edges.len()).collect();
-    line_order.sort_by_key(|&e| edge_keys[e]);
-
-    if depth > 0 {
-        let smallest_tie = line_order
-            .chunk_by(|&a, &b| edge_keys[a] == edge_keys[b])
-            .filter(|class| class.len() > 1)
-            .min_by_key(|class| class.len());
-        if let Some(class) = smallest_tie {
-            return class
-                .iter()
-                .map(|&e| {
-                    let mut keys = keys.clone();
-                    keys.1[e] = mix(keys.1[e] ^ 0x1d);
-                    for _ in 0..CANONICAL_ROUNDS {
-                        refine_round(&mut keys, edges);
-                    }
-                    dual(n, edges, keys, depth - 1)
-                })
-                .min()
-                .expect("a tied class has two lines");
-        }
-    }
-
-    let mut line_keys: Vec<(u64, u64)> = edge_keys.iter().map(|&key| (key, 0)).collect();
-    let mut nodes = [0 as Nodes; 128];
-    for round in 0..=TIE_BREAK_ROUNDS {
-        nodes = [0; 128];
-        for (position, &e) in line_order.iter().enumerate() {
-            nodes_iter(edges[e]).for_each(|node| nodes[node] |= 1 << position);
-        }
-        let tied = line_order
-            .windows(2)
-            .any(|w| line_keys[w[0]] == line_keys[w[1]]);
-        if round == TIE_BREAK_ROUNDS || !tied {
-            break;
-        }
-        for (e, key) in line_keys.iter_mut().enumerate() {
-            key.1 = nodes_iter(edges[e]).fold(0u64, |acc, node| {
-                let set = nodes[node];
-                acc.wrapping_add(mix(
-                    node_keys[node] ^ mix(set as u64 ^ mix((set >> 64) as u64))
-                ))
-            });
-        }
-        // Stable, so that remaining ties keep the previous order.
-        line_order.sort_by_key(|&e| line_keys[e]);
-    }
-    let nodes = &mut nodes[..n];
-    nodes.sort_unstable();
-    Part::dual(edges.len(), nodes)
-}
-
-/// The primal canonical form, ordering nodes as well as lines.
-fn primal(n: usize, edges: &[Nodes], node_keys: &[u64], edge_keys: &[u64]) -> Part {
-    let mut node_order: Vec<usize> = (0..n).collect();
-    node_order.sort_by_key(|&i| node_keys[i]);
-    let mut edge_order: Vec<usize> = (0..edges.len()).collect();
-    let mut relabelled = edges.to_vec();
-    for round in 0..=TIE_BREAK_ROUNDS {
-        let mut index = [0u8; 128];
-        for (new, &old) in node_order.iter().enumerate() {
-            index[old] = new as u8;
-        }
-        for (r, &e) in relabelled.iter_mut().zip(edges) {
-            *r = relabel(e, &index);
-        }
-        edge_order.sort_by_key(|&e| (edge_keys[e], relabelled[e]));
-        if round == TIE_BREAK_ROUNDS || edges.len() > 128 {
-            break;
-        }
-        let mut positions = [0u128; 128];
-        for (position, &e) in edge_order.iter().enumerate() {
-            nodes_iter(edges[e]).for_each(|node| positions[node] |= 1 << position);
-        }
-        // Stable, so that remaining ties keep the previous order.
-        node_order.sort_by_key(|&i| (node_keys[i], positions[i]));
-    }
-    let sorted: Vec<Nodes> = edge_order.iter().map(|&e| relabelled[e]).collect();
-    Part::primal(n, &sorted)
-}
-
-/// Maps every node `i` of `edge` to `index[i]`.
-fn relabel(edge: Nodes, index: &[u8; 128]) -> Nodes {
-    nodes_iter(edge).fold(0, |e, node| e | 1 << index[node])
-}
-
-/// Colour refinement rounds for canonical forms. More rounds cost more than
-/// the extra cache hits they bring.
-const CANONICAL_ROUNDS: usize = 3;
-
-/// Colour refinement (1-dimensional Weisfeiler–Leman) on the incidence graph
-/// of `edges` over nodes `0..n`, for a fixed number of rounds. Returns hashed
-/// colours of nodes and edges.
-///
-/// Automorphic nodes (and edges) always get equal colours. Hash collisions can
-/// only merge colour classes, never split them.
-pub(crate) fn refine(n: usize, edges: &[Nodes], rounds: usize) -> (Vec<u64>, Vec<u64>) {
-    let mut keys = initial_keys(n, edges);
-    for _ in 0..rounds {
-        refine_round(&mut keys, edges);
-    }
-    keys
-}
-
-/// Colour refinement until the colour classes are stable.
-pub(crate) fn refine_stable(n: usize, edges: &[Nodes]) -> (Vec<u64>, Vec<u64>) {
-    let mut keys = initial_keys(n, edges);
-    let mut classes = distinct(&keys.0) + distinct(&keys.1);
-    loop {
-        refine_round(&mut keys, edges);
-        let refined = distinct(&keys.0) + distinct(&keys.1);
-        if refined == classes {
-            return keys;
-        }
-        classes = refined;
-    }
-}
-
-fn initial_keys(n: usize, edges: &[Nodes]) -> (Vec<u64>, Vec<u64>) {
-    let mut node_keys = vec![0u64; n];
-    for &e in edges {
-        nodes_iter(e).for_each(|node| node_keys[node] += 1);
-    }
-    (
-        node_keys,
-        edges.iter().map(|e| e.count_ones() as u64).collect(),
-    )
-}
-
-fn refine_round((node_keys, edge_keys): &mut (Vec<u64>, Vec<u64>), edges: &[Nodes]) {
-    let mut mixed = [0u64; 128];
-    for (mixed, &key) in mixed.iter_mut().zip(node_keys.iter()) {
-        *mixed = mix(key);
-    }
-    for (key, &e) in edge_keys.iter_mut().zip(edges) {
-        *key = nodes_iter(e).fold(mix(*key ^ 0xe11e), |acc, node| {
-            acc.wrapping_add(mixed[node])
-        });
-    }
-    for key in node_keys.iter_mut() {
-        *key = mix(*key ^ 0x0de);
-    }
-    for (&key, &e) in edge_keys.iter().zip(edges) {
-        let key = mix(key);
-        nodes_iter(e).for_each(|node| node_keys[node] = node_keys[node].wrapping_add(key));
-    }
-}
-
-fn distinct(keys: &[u64]) -> usize {
-    let mut keys = keys.to_vec();
-    keys.sort_unstable();
-    keys.dedup();
-    keys.len()
-}
-
-/// SplitMix64 finaliser.
-fn mix(mut x: u64) -> u64 {
-    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-    x ^ (x >> 31)
-}
-
-/// The options of a canonical part, given as its lines over nodes `0..n`.
-pub(crate) fn options(n: usize, lines: &[Nodes]) -> Vec<Vec<Part>> {
-    let mut options: Vec<Vec<Part>> = moves(first_nodes(n), lines)
-        .into_iter()
-        .map(|take| parts(&reduce(lines.iter().map(|line| line & !take).collect())))
+/// The canonical parts of a game given by twin classes over lines `0..128`,
+/// simplified by [`simplify`]. Classes on no line are ignored, lines contained
+/// in other lines dropped and classes with equal lines merged.
+pub(crate) fn weighted_parts(classes: &[Class]) -> Vec<Part> {
+    let mut classes: Vec<Class> = classes
+        .iter()
+        .copied()
+        .filter(|c| c.lines != 0 && c.count > 0)
         .collect();
-    options.sort_unstable();
-    options.dedup();
+    merge_twins(&mut classes);
+    assert!(
+        classes.len() <= crate::MAX_NODES,
+        "at most {} twin classes are supported",
+        crate::MAX_NODES
+    );
+    let lines = classes.iter().fold(0, |lines, c| lines | c.lines);
+    let alive = crate::first_lines(classes.len());
+    let mut parts = Vec::new();
+    Board::new(lines, classes).split(alive, lines, &mut parts);
+    simplify(&mut parts);
+    parts
+}
+
+/// Merges heaps into one (their nimbers XOR) and cancels equal pairs.
+pub(crate) fn simplify(parts: &mut Vec<Part>) {
+    let mut heap = 0;
+    parts.retain(|part| {
+        let is_heap = part.line_count() == 1;
+        if is_heap {
+            heap ^= part.node_count() as u32;
+        }
+        !is_heap
+    });
+    if heap != 0 {
+        parts.push(Part::heap(heap));
+    }
+    impartial::cancel_pairs(parts);
+}
+
+/// Sorts classes by lines and merges classes with equal lines.
+fn merge_twins(classes: &mut Vec<Class>) {
+    classes.sort_unstable_by_key(|c| c.lines);
+    classes.dedup_by(|later, kept| {
+        let twins = later.lines == kept.lines;
+        if twins {
+            kept.count += later.count;
+        }
+        twins
+    });
+}
+
+/// Classes and the classes on each line, for playing moves and splitting
+/// the results into canonical parts.
+struct Board {
+    /// The lines present.
+    lines: Lines,
+    classes: Vec<Class>,
+    /// The classes on each line, as a set of indices into `classes`.
+    on: Vec<u128>,
+    /// Scratch space for one component.
+    component: Vec<Class>,
+}
+
+impl Board {
+    /// A board of at most 128 classes over the lines `lines`.
+    fn new(lines: Lines, classes: Vec<Class>) -> Self {
+        let mut on = vec![0u128; (Lines::BITS - lines.leading_zeros()) as usize];
+        for (i, class) in classes.iter().enumerate() {
+            nodes_iter(class.lines).for_each(|line| on[line] |= 1 << i);
+        }
+        Self {
+            lines,
+            classes,
+            on,
+            component: Vec::new(),
+        }
+    }
+
+    /// Pushes the canonical part of every component of the classes in
+    /// `alive`. Lines are reduced first: of the lines in `suspects`, those
+    /// left empty or contained in another line are dropped. (Other lines
+    /// must be nonempty and not contained in any line.)
+    fn split(&mut self, alive: u128, suspects: Lines, parts: &mut Vec<Part>) {
+        let on = |line: usize| self.on[line] & alive;
+        let mut present = self.lines;
+        for line in nodes_iter(suspects & present) {
+            let classes = on(line);
+            let contained = classes == 0
+                || nodes_iter(present & !(1 << line)).any(|other| classes & !on(other) == 0);
+            if contained {
+                present &= !(1 << line);
+            }
+        }
+        let reduced = present != self.lines;
+
+        let mut rest = present;
+        while rest != 0 {
+            // Grow a component line by line through shared classes.
+            let mut lines = rest.isolate_lowest_one();
+            let mut frontier = lines;
+            while frontier != 0 {
+                let line = frontier.trailing_zeros() as usize;
+                frontier &= frontier - 1;
+                for class in nodes_iter(on(line)) {
+                    let new = self.classes[class].lines & present & !lines;
+                    lines |= new;
+                    frontier |= new;
+                }
+            }
+            rest &= !lines;
+
+            // Its classes, with its lines numbered consecutively.
+            let m = lines.count_ones() as usize;
+            let compact = lines != crate::first_lines(m);
+            let mut index = [0u8; MAX_LINES];
+            if compact {
+                for (i, line) in nodes_iter(lines).enumerate() {
+                    index[line] = i as u8;
+                }
+            }
+            self.component.clear();
+            for class in nodes_iter(alive) {
+                let Class {
+                    lines: through,
+                    count,
+                } = self.classes[class];
+                let through = through & lines;
+                if through != 0 {
+                    self.component.push(Class {
+                        lines: if compact {
+                            relabel(through, &index)
+                        } else {
+                            through
+                        },
+                        count,
+                    });
+                }
+            }
+            if reduced {
+                // Dropping lines can leave classes on the same lines.
+                merge_twins(&mut self.component);
+            }
+            parts.push(canonical(m, &self.component));
+        }
+    }
+}
+
+/// Maps every line `i` of `lines` to `index[i]`.
+fn relabel(lines: Lines, index: &[u8; MAX_LINES]) -> Lines {
+    nodes_iter(lines).fold(0, |set, line| set | 1 << index[line])
+}
+
+// ---------------------------------------------------------------------------
+// Options
+
+/// The options of a canonical part, each a sum of simplified parts.
+///
+/// Moves are taken up to symmetry: only on one line of each orbit of the
+/// automorphisms, and only moves that no automorphism fixing their line maps
+/// to a lexicographically smaller move. That keeps at least the smallest
+/// move of every orbit, so every option still appears.
+pub(crate) fn options(shape: &Shape) -> Vec<Vec<Part>> {
+    let automorphisms = label::automorphisms(shape.lines, &shape.classes);
+    let mut orbits: Vec<u8> = (0..shape.lines as u8).collect();
+    for gamma in &automorphisms {
+        for (from, &to) in gamma.iter().enumerate() {
+            union(&mut orbits, from as u8, to);
+        }
+    }
+
+    let mut play = Play::new(shape);
+    let mut options = Vec::new();
+    let (mut on, mut counts, mut take, mut image) =
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    for line in 0..shape.lines {
+        if find(&mut orbits, line as u8) != line as u8 {
+            continue;
+        }
+        on.clear();
+        on.extend((0..shape.classes.len()).filter(|&c| shape.classes[c].lines >> line & 1 == 1));
+        let symmetries = stabiliser(shape, &automorphisms, line, &on);
+        counts.clear();
+        counts.extend(on.iter().map(|&c| shape.classes[c].count));
+        // An odometer over how many nodes are taken from each class.
+        take.clear();
+        take.resize(on.len(), 0);
+        image.resize(on.len(), 0);
+        while let Some(digit) = (0..on.len()).find(|&i| take[i] < counts[i]) {
+            take[digit] += 1;
+            take[..digit].fill(0);
+            if !symmetries
+                .iter()
+                .any(|perm| maps_lower(perm, &take, &mut image))
+            {
+                options.push(play.take(&on, &take));
+            }
+        }
+    }
     options
+}
+
+/// The automorphisms fixing `line`, as permutations of positions in `on`
+/// (the classes on the line). The classes must be sorted by lines.
+fn stabiliser(shape: &Shape, automorphisms: &[Vec<u8>], line: usize, on: &[usize]) -> Vec<Vec<u8>> {
+    automorphisms
+        .iter()
+        .filter(|gamma| gamma[line] as usize == line)
+        .map(|gamma| {
+            on.iter()
+                .map(|&class| {
+                    let image = nodes_iter(shape.classes[class].lines)
+                        .fold(0 as Lines, |set, l| set | 1 << gamma[l]);
+                    let target = shape
+                        .classes
+                        .binary_search_by_key(&image, |c| c.lines)
+                        .expect("an automorphism maps classes to classes");
+                    on.iter()
+                        .position(|&c| c == target)
+                        .expect("fixes the line") as u8
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// Whether permuting `take` by `perm` gives a lexicographically smaller move.
+fn maps_lower(perm: &[u8], take: &[u32], image: &mut [u32]) -> bool {
+    for (i, &t) in take.iter().enumerate() {
+        image[perm[i] as usize] = t;
+    }
+    *image < *take
+}
+
+/// Plays moves of one shape.
+struct Play {
+    board: Board,
+    all: u128,
+}
+
+impl Play {
+    fn new(shape: &Shape) -> Self {
+        Self {
+            board: Board::new(crate::first_lines(shape.lines), shape.classes.clone()),
+            all: crate::first_lines(shape.classes.len()),
+        }
+    }
+
+    /// The simplified parts after taking `take[i]` nodes of class `on[i]`.
+    fn take(&mut self, on: &[usize], take: &[u32]) -> Vec<Part> {
+        let classes = &mut self.board.classes;
+        let mut emptied = 0u128;
+        let mut touched = 0;
+        for (&class, &t) in on.iter().zip(take) {
+            classes[class].count -= t;
+            if classes[class].count == 0 {
+                emptied |= 1 << class;
+                touched |= classes[class].lines;
+            }
+        }
+        let mut parts = Vec::new();
+        if emptied == 0 {
+            // Same incidences, so still connected and reduced.
+            parts.push(canonical(self.board.on.len(), classes));
+        } else {
+            // Only lines that lost a class can have become empty or
+            // contained in another line.
+            self.board.split(self.all & !emptied, touched, &mut parts);
+        }
+        for (&class, &t) in on.iter().zip(take) {
+            self.board.classes[class].count += t;
+        }
+        simplify(&mut parts);
+        parts
+    }
 }
 
 #[cfg(test)]
@@ -327,7 +426,7 @@ mod tests {
 
     #[test]
     fn components_split() {
-        let components = components(vec![0b0011, 0b0110, 0b1_0000]);
+        let components = labelled_components(vec![0b0011, 0b0110, 0b1_0000]);
         assert_eq!(components.len(), 2);
     }
 
@@ -337,5 +436,34 @@ mod tests {
         let first = parts(&[0b011, 0b110]);
         let second = parts(&[0b101, 0b110]);
         assert_eq!(first, second);
+    }
+
+    #[test]
+    fn heaps_merge() {
+        // Heaps of 3 and 5 nodes act as one heap of 3 XOR 5 = 6.
+        assert_eq!(parts(&[0b111, 0b11111000]), vec![Part::heap(6)]);
+        assert_eq!(parts(&[0b111, 0b111000]), vec![]);
+    }
+
+    #[test]
+    fn twins_are_counted() {
+        // A cross: two lines through one shared node, arms of 2 and 3 nodes.
+        let labelled = parts(&[0b000111, 0b111100]);
+        let weighted = weighted_parts(&[
+            Class {
+                lines: 0b01,
+                count: 2,
+            },
+            Class {
+                lines: 0b11,
+                count: 1,
+            },
+            Class {
+                lines: 0b10,
+                count: 3,
+            },
+        ]);
+        assert_eq!(labelled, weighted);
+        assert_eq!(labelled[0].class_count(), 3);
     }
 }
