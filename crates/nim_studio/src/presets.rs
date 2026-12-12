@@ -67,7 +67,9 @@ impl Preset {
     fn layout(&self, label: usize) -> Vec2 {
         let grid = |x: usize, y: usize| Vec2::new(x as f32, -(y as f32)) * SPACING;
         match *self {
-            Preset::Heap(_) | Preset::Kayles(_) => grid(label, 0),
+            Preset::Heap(_) => grid(label, 0),
+            // Alternate heights so adjacent pairs read as distinct segments.
+            Preset::Kayles(_) => grid(label, label % 2) * Vec2::new(0.8, 0.6),
             // Builder::rect extrudes rows first: node (row, col) is row + rows * col.
             Preset::Rect(rows, _) => grid(label / rows.max(1), label % rows.max(1)),
             Preset::Triangle(side) => {
@@ -136,6 +138,17 @@ mod tests {
         let expected = triangle.builder().build();
         assert_eq!(position.nodes().count_ones(), 10);
         assert_eq!(position.lines().len(), expected.lines().len());
+    }
+
+    #[test]
+    fn kayles_alternates_height_and_preserves_spacing() {
+        let board = Preset::Kayles(8).board();
+        for (i, pair) in board.nodes().windows(2).enumerate() {
+            let step = pair[1].pos - pair[0].pos;
+            assert!(step.x > 0.);
+            assert_eq!(step.y < 0., i % 2 == 0);
+            assert!((step.length() - SPACING).abs() < 1e-4);
+        }
     }
 
     #[test]

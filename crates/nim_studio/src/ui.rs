@@ -4,6 +4,7 @@ use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy_egui::{EguiContexts, EguiPrimaryContextPass, egui};
 
+use crate::background::Background;
 use crate::editor::{EditAction, EditHistory};
 use crate::model::{Board, NodeId, Player};
 use crate::play::{Current, CurrentGame, Opponent, PlayAction, PlaySettings};
@@ -62,14 +63,95 @@ struct Panel<'w, 's> {
     feedback: Res<'w, Feedback>,
     fit: ResMut<'w, FitView>,
     width: ResMut<'w, PanelWidth>,
+    background: ResMut<'w, Background>,
     state: ResMut<'w, UiState>,
     time: Res<'w, Time>,
     edit_actions: MessageWriter<'w, EditAction>,
     play_actions: MessageWriter<'w, PlayAction>,
 }
 
-fn panel(mut contexts: EguiContexts, mut p: Panel) -> Result {
+const MINT: egui::Color32 = egui::Color32::from_rgb(118, 224, 202);
+const PANEL: egui::Color32 = egui::Color32::from_rgb(19, 26, 39);
+
+fn theme(ctx: &egui::Context) {
+    use egui::Color32 as C;
+    ctx.set_theme(egui::Theme::Dark);
+    ctx.global_style_mut(|style| {
+        style.spacing.item_spacing = egui::vec2(8., 7.);
+        style.spacing.button_padding = egui::vec2(10., 6.);
+        style.spacing.interact_size.y = 29.;
+        style.spacing.combo_width = 130.;
+        style.spacing.text_edit_width = 230.;
+        let v = &mut style.visuals;
+        v.panel_fill = PANEL;
+        v.window_fill = PANEL;
+        v.extreme_bg_color = C::from_rgb(12, 17, 27);
+        v.selection.bg_fill = C::from_rgb(32, 76, 77);
+        v.selection.stroke = egui::Stroke::new(1., MINT);
+        v.widgets.noninteractive.fg_stroke.color = C::from_rgb(177, 192, 212);
+        v.widgets.noninteractive.bg_stroke.color = C::from_rgb(42, 53, 71);
+        let w = &mut v.widgets;
+        for (widget, fill) in [
+            (&mut w.inactive, C::from_rgb(32, 43, 61)),
+            (&mut w.hovered, C::from_rgb(44, 60, 81)),
+            (&mut w.active, C::from_rgb(38, 83, 85)),
+            (&mut w.open, C::from_rgb(38, 68, 78)),
+        ] {
+            widget.weak_bg_fill = fill;
+            widget.bg_fill = fill;
+            widget.bg_stroke = egui::Stroke::NONE;
+            widget.fg_stroke.color = C::from_rgb(227, 235, 245);
+            widget.corner_radius = 6.into();
+        }
+    });
+}
+
+fn section(ui: &mut egui::Ui, title: &str) {
+    ui.add_space(6.);
+    ui.separator();
+    ui.add_space(3.);
+    ui.label(egui::RichText::new(title).monospace().size(12.).color(MINT));
+}
+
+fn header(ui: &mut egui::Ui) {
+    ui.horizontal(|ui| {
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(30., 30.), egui::Sense::hover());
+        let points = [
+            rect.left_bottom() + egui::vec2(4., -5.),
+            rect.center_top() + egui::vec2(0., 5.),
+            rect.right_bottom() + egui::vec2(-4., -5.),
+        ];
+        for i in 0..3 {
+            ui.painter()
+                .line_segment([points[i], points[(i + 1) % 3]], (1.6, MINT));
+        }
+        for point in points {
+            ui.painter().circle_filled(point, 3.5, MINT);
+        }
+        ui.label(egui::RichText::new("NIM Studio").strong().size(22.));
+    });
+    ui.add_space(7.);
+}
+
+fn action(
+    ui: &mut egui::Ui,
+    label: impl Into<egui::WidgetText>,
+    enabled: bool,
+    width: f32,
+) -> bool {
+    ui.add_enabled(
+        enabled,
+        egui::Button::new(label).min_size(egui::vec2(width, 31.)),
+    )
+    .clicked()
+}
+
+fn panel(mut contexts: EguiContexts, mut p: Panel, mut styled: Local<bool>) -> Result {
     let ctx = contexts.ctx_mut()?;
+    if !*styled {
+        theme(ctx);
+        *styled = true;
+    }
     let mut root = egui::Ui::new(
         ctx.clone(),
         "root".into(),
@@ -81,23 +163,44 @@ fn panel(mut contexts: EguiContexts, mut p: Panel) -> Result {
         node_numbers(ctx, &p);
     }
     let response = egui::Panel::left("side_panel")
-        .default_size(310.0)
-        .resizable(true)
+        .exact_size(300.)
+        .resizable(false)
+        .frame(egui::Frame::new().fill(PANEL).inner_margin(18))
         .show(&mut root, |ui| {
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                ui.heading("NIM Studio");
-                mode_switch(ui, &mut p);
-                ui.separator();
-                match p.mode.get() {
-                    Mode::Edit => editor_section(ui, &mut p),
-                    Mode::Play => play_section(ui, &mut p),
-                }
-                ui.separator();
-                ui.checkbox(&mut p.state.labels, "Show node numbers");
-                feedback(ui, &p);
-            });
+            header(ui);
+            mode_switch(ui, &mut p);
+            feedback(ui, &p);
+            egui::ScrollArea::vertical()
+                .id_salt(*p.mode.get())
+                .show(ui, |ui| {
+                    section(ui, "VIEW");
+                    ui.horizontal(|ui| {
+                        egui::ComboBox::from_id_salt("background")
+                            .width(ui.available_width() - 86.)
+                            .selected_text(p.background.name())
+                            .show_ui(ui, |ui| {
+                                for style in Background::ALL {
+                                    ui.selectable_value(&mut *p.background, style, style.name());
+                                }
+                            })
+                            .response
+                            .on_hover_text("Background");
+                        if action(ui, "Fit view", true, ui.available_width()) {
+                            p.fit.0 = true;
+                        }
+                    });
+                    ui.checkbox(&mut p.state.labels, "Node numbers");
+                    match p.mode.get() {
+                        Mode::Edit => editor_section(ui, &mut p),
+                        Mode::Play => play_section(ui, &mut p),
+                    }
+                });
         });
-    p.width.0 = response.response.rect.width();
+    // The startup camera fit runs before egui has measured the sidebar.
+    if p.width.0 == 0. {
+        p.fit.0 = true;
+    }
+    p.width.0 = response.response.rect.right() * ctx.zoom_factor();
 
     if *p.mode.get() == Mode::Play
         && let Some(winner) = p.game.winner(&p.board)
@@ -110,8 +213,11 @@ fn panel(mut contexts: EguiContexts, mut p: Panel) -> Result {
 fn mode_switch(ui: &mut egui::Ui, p: &mut Panel) {
     ui.horizontal(|ui| {
         let mode = *p.mode.get();
-        for (target, label) in [(Mode::Edit, "✏ Edit"), (Mode::Play, "▶ Play")] {
-            if ui.selectable_label(mode == target, label).clicked() && mode != target {
+        let width = (ui.available_width() - ui.spacing().item_spacing.x) / 2.;
+        for (target, label) in [(Mode::Edit, "Edit"), (Mode::Play, "Play")] {
+            let button = egui::Button::new(egui::RichText::new(label).size(15.).strong())
+                .selected(mode == target);
+            if ui.add_sized([width, 36.], button).clicked() && mode != target {
                 p.next_mode.set(target);
             }
         }
@@ -120,53 +226,43 @@ fn mode_switch(ui: &mut egui::Ui, p: &mut Panel) {
 
 fn editor_section(ui: &mut egui::Ui, p: &mut Panel) {
     let selected = p.selection.nodes.len();
-    ui.horizontal_wrapped(|ui| {
-        if ui
-            .add_enabled(selected >= 2, egui::Button::new("Make line (L)"))
-            .clicked()
-        {
-            p.edit_actions.write(EditAction::MakeLine);
-        }
-        if ui
-            .add_enabled(!p.selection.is_empty(), egui::Button::new("Delete (Del)"))
-            .clicked()
-        {
-            p.edit_actions.write(EditAction::DeleteSelected);
-        }
-        if ui.button("Select all").clicked() {
-            p.edit_actions.write(EditAction::SelectAll);
-        }
-        if ui.button("Clear board").clicked() {
-            p.edit_actions.write(EditAction::Clear);
-        }
-    });
-    ui.horizontal_wrapped(|ui| {
-        if ui
-            .add_enabled(p.history.can_undo(), egui::Button::new("⟲ Undo"))
-            .clicked()
-        {
-            p.edit_actions.write(EditAction::Undo);
-        }
-        if ui
-            .add_enabled(p.history.can_redo(), egui::Button::new("⟳ Redo"))
-            .clicked()
-        {
-            p.edit_actions.write(EditAction::Redo);
-        }
-        if ui.button("Fit view (F)").clicked() {
-            p.fit.0 = true;
-        }
-    });
+    section(ui, "BOARD");
     ui.label(format!(
-        "{} nodes, {} lines, {selected} selected",
+        "{} nodes   ·   {} lines   ·   {selected} selected",
         p.board.nodes().len(),
         p.board.lines().len()
     ));
-
-    ui.separator();
-    ui.strong("Presets");
+    ui.label("Click to add or select. Drag to move.\nShift-drag across nodes to draw a line.\nRight-click a node to delete it.");
+    let width = (ui.available_width() - ui.spacing().item_spacing.x) / 2.;
+    ui.horizontal(|ui| {
+        if action(ui, "Make line", selected >= 2, width) {
+            p.edit_actions.write(EditAction::MakeLine);
+        }
+        if action(ui, "Delete", !p.selection.is_empty(), width) {
+            p.edit_actions.write(EditAction::DeleteSelected);
+        }
+    });
+    ui.horizontal(|ui| {
+        if action(ui, "Select all", true, width) {
+            p.edit_actions.write(EditAction::SelectAll);
+        }
+        if action(ui, "Clear board", true, width) {
+            p.edit_actions.write(EditAction::Clear);
+        }
+    });
+    ui.horizontal(|ui| {
+        if action(ui, "Undo", p.history.can_undo(), width) {
+            p.edit_actions.write(EditAction::Undo);
+        }
+        if action(ui, "Redo", p.history.can_redo(), width) {
+            p.edit_actions.write(EditAction::Redo);
+        }
+    });
+    analysis_section(ui, p);
+    section(ui, "PRESET");
     let preset = &mut p.state.preset;
     egui::ComboBox::from_id_salt("preset")
+        .width(ui.available_width())
         .selected_text(preset.name())
         .show_ui(ui, |ui| {
             for option in Preset::ALL {
@@ -183,23 +279,27 @@ fn editor_section(ui: &mut egui::Ui, p: &mut Panel) {
         }
     });
     let size = preset.board().nodes().len();
-    if ui.button(format!("Load preset ({size} nodes)")).clicked() {
+    if action(
+        ui,
+        format!("Load preset   ·   {size} nodes"),
+        true,
+        ui.available_width(),
+    ) {
         p.edit_actions.write(EditAction::Preset(p.state.preset));
     }
 
     ui.separator();
-    ui.strong("File");
-    ui.text_edit_singleline(&mut p.state.path);
-    ui.horizontal(|ui| {
-        if ui.button("💾 Save").clicked() {
-            p.edit_actions.write(EditAction::Save(p.state.path.clone()));
-        }
-        if ui.button("📂 Load").clicked() {
-            p.edit_actions.write(EditAction::Load(p.state.path.clone()));
-        }
+    ui.collapsing("Board file", |ui| {
+        ui.text_edit_singleline(&mut p.state.path);
+        ui.horizontal(|ui| {
+            if ui.button("Save").clicked() {
+                p.edit_actions.write(EditAction::Save(p.state.path.clone()));
+            }
+            if ui.button("Load").clicked() {
+                p.edit_actions.write(EditAction::Load(p.state.path.clone()));
+            }
+        });
     });
-
-    ui.separator();
     egui::CollapsingHeader::new(format!("Lines ({})", p.board.lines().len()))
         .default_open(false)
         .show(ui, |ui| {
@@ -217,6 +317,8 @@ fn editor_section(ui: &mut egui::Ui, p: &mut Panel) {
             ("Click empty space", "add a node (Shift: and select it)"),
             ("Click a node", "select / deselect it"),
             ("Drag a node", "move it (or the whole selection)"),
+            ("Shift-drag", "draw a line through nodes"),
+            ("Right-click a node", "delete it"),
             ("Click a line", "select it"),
             ("L or Enter", "make a line through the selection"),
             ("Del / Backspace / X", "delete selected nodes and line"),
@@ -231,14 +333,15 @@ fn editor_section(ui: &mut egui::Ui, p: &mut Panel) {
 }
 
 fn play_section(ui: &mut egui::Ui, p: &mut Panel) {
+    section(ui, "MATCH");
     ui.horizontal(|ui| {
-        ui.label("Opponent:");
+        ui.label("Opponent");
         ui.radio_value(&mut p.settings.opponent, Opponent::Human, "Human");
         ui.radio_value(&mut p.settings.opponent, Opponent::Bot, "Bot");
     });
     if p.settings.opponent == Opponent::Bot {
         ui.horizontal(|ui| {
-            ui.label("First move:");
+            ui.label("First move");
             ui.radio_value(&mut p.settings.bot_player, Player::Second, "You");
             ui.radio_value(&mut p.settings.bot_player, Player::First, "Bot");
         });
@@ -251,60 +354,62 @@ fn play_section(ui: &mut egui::Ui, p: &mut Panel) {
     if !over {
         let text = match (p.settings.opponent, human_turn) {
             (Opponent::Bot, true) => "Your move".to_owned(),
-            (Opponent::Bot, false) => "The bot is to move…".to_owned(),
+            (Opponent::Bot, false) => "Bot thinking…".to_owned(),
             (Opponent::Human, _) => format!("{} to move", p.settings.name(to_move)),
         };
         ui.label(egui::RichText::new(text).strong().size(16.0));
     }
-    ui.horizontal_wrapped(|ui| {
-        let can_take = human_turn && !over && !p.selection.nodes.is_empty();
-        if ui
-            .add_enabled(can_take, egui::Button::new("✔ Take selection (Enter)"))
-            .clicked()
-        {
+    if human_turn && !p.selection.nodes.is_empty() {
+        ui.label(if p.current.additions.is_empty() {
+            "No more nodes fit this move."
+        } else {
+            "Blue rings show nodes you can add."
+        });
+    } else {
+        ui.label("Take nodes on one line. Last move wins.");
+    }
+    let width = (ui.available_width() - ui.spacing().item_spacing.x) / 2.;
+    ui.horizontal(|ui| {
+        let selected = p.selection.nodes.len();
+        let can_take = human_turn && !over && selected > 0;
+        let label = if selected == 0 {
+            "Take selection".into()
+        } else {
+            format!("Take ({selected})")
+        };
+        if action(ui, label, can_take, width) {
             p.play_actions.write(PlayAction::Take);
         }
-        if ui
-            .add_enabled(!p.selection.nodes.is_empty(), egui::Button::new("Clear"))
-            .clicked()
-        {
+        if action(ui, "Clear", selected > 0, width) {
             p.selection.clear();
         }
     });
-    ui.horizontal_wrapped(|ui| {
-        if ui
-            .add_enabled(p.game.can_undo(), egui::Button::new("⟲ Undo"))
-            .clicked()
-        {
+    ui.horizontal(|ui| {
+        if action(ui, "Undo", p.game.can_undo(), width) {
             p.play_actions.write(PlayAction::Undo);
         }
-        if ui
-            .add_enabled(p.game.can_redo(), egui::Button::new("⟳ Redo"))
-            .clicked()
-        {
+        if action(ui, "Redo", p.game.can_redo(), width) {
             p.play_actions.write(PlayAction::Redo);
         }
-        if ui
-            .add_enabled(!over, egui::Button::new("💡 Hint (H)"))
-            .clicked()
-        {
+    });
+    ui.horizontal(|ui| {
+        let hinting = p.settings.hint_for.is_some();
+        if action(
+            ui,
+            if hinting { "Hide hint" } else { "Hint" },
+            !over && human_turn,
+            width,
+        ) {
             p.play_actions.write(PlayAction::Hint);
         }
-        if ui.button("New game (N)").clicked() {
+        if action(ui, "New game", true, width) {
             p.play_actions.write(PlayAction::NewGame);
         }
     });
-
-    ui.separator();
-    ui.checkbox(&mut p.settings.analysis, "Analysis (A)");
-    if p.settings.analysis {
-        analysis_section(ui, p);
-    } else if let Some(indexed) = p.current.position()
-        && p.settings.hint_for.as_ref() == Some(&indexed.position)
-    {
+    if p.settings.hint_for.is_some() {
         hint_status(ui, p);
     }
-    solver_status(ui, p);
+    analysis_section(ui, p);
 
     egui::CollapsingHeader::new(format!("Moves played ({})", p.game.history().len()))
         .default_open(false)
@@ -340,6 +445,8 @@ fn play_section(ui: &mut egui::Ui, p: &mut Panel) {
 }
 
 fn analysis_section(ui: &mut egui::Ui, p: &mut Panel) {
+    section(ui, "ANALYSIS");
+    let playing = *p.mode.get() == Mode::Play;
     let indexed = match &p.current.indexed {
         Some(Ok(indexed)) => indexed,
         Some(Err(error)) => {
@@ -348,96 +455,72 @@ fn analysis_section(ui: &mut egui::Ui, p: &mut Panel) {
         }
         None => return,
     };
-    let to_move = p.settings.name(p.game.to_move());
-    match p.solver.nimber(&indexed.position) {
-        Some(0) if indexed.position.is_empty() => {
-            ui.label("Nimber 0: the game is over.");
-            return;
-        }
-        Some(nimber) => {
-            ui.label(
-                egui::RichText::new(format!("Nimber {nimber}"))
-                    .size(20.0)
-                    .strong(),
-            );
-            if nimber == 0 {
-                ui.colored_label(
-                    egui::Color32::LIGHT_RED,
-                    format!("{to_move} (to move) loses against perfect play."),
-                );
-            } else {
-                ui.colored_label(
-                    egui::Color32::LIGHT_GREEN,
-                    format!("{to_move} (to move) can force a win."),
-                );
+    let position = &indexed.position;
+    let requested = p.settings.nimber_for.as_ref() == Some(position);
+    let detailed = playing && p.settings.analysis;
+    if requested || detailed {
+        ui.horizontal(|ui| {
+            ui.label("Nimber");
+            let value = p
+                .solver
+                .nimber(position)
+                .map_or_else(|| "…".into(), |n| n.to_string());
+            ui.label(egui::RichText::new(value).monospace().size(21.).color(MINT));
+            if !detailed && ui.small_button("Hide").clicked() {
+                p.settings.nimber_for = None;
             }
-        }
-        None => {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label("Computing the nimber…");
-            });
-        }
+        });
+    } else if action(ui, "Compute nimber", true, ui.available_width()) {
+        p.settings.nimber_for = Some(position.clone());
     }
 
-    match &p.current.after_selection {
-        None => {
-            ui.label("Select nodes to see the nimber they leave.");
-        }
-        Some(Err(error)) => {
-            ui.colored_label(egui::Color32::LIGHT_RED, format!("Selection: {error}"));
-        }
-        Some(Ok(after)) => match p.solver.nimber(after) {
-            Some(0) => {
-                ui.colored_label(
-                    egui::Color32::LIGHT_GREEN,
-                    "Selection leaves nimber 0: a winning move ✔",
-                );
+    if playing {
+        ui.checkbox(&mut p.settings.analysis, "Move analysis  (A)")
+            .on_hover_text("Evaluate the selection and reveal winning move counts");
+        if p.settings.analysis {
+            if let Some(Ok(after)) = &p.current.after_selection {
+                let value = p
+                    .solver
+                    .nimber(after)
+                    .map_or_else(|| "…".into(), |n| n.to_string());
+                ui.label(format!("After selection   {value}"));
             }
-            Some(nimber) => {
-                ui.colored_label(
-                    egui::Color32::from_rgb(255, 190, 90),
-                    format!("Selection leaves nimber {nimber}: not winning"),
-                );
-            }
-            None => {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.label("Evaluating the selection…");
-                });
-            }
-        },
-    }
-
-    if let Some(analysis) = p.solver.analysis(&indexed.position) {
-        let winning: Vec<_> = analysis.winning_moves().collect();
-        ui.label(format!(
-            "{} winning of {} distinct moves",
-            winning.len(),
-            analysis.moves.len()
-        ));
-        ui.checkbox(&mut p.settings.list_moves, "List winning moves");
-        if p.settings.list_moves && !winning.is_empty() {
-            let mut chosen = None;
-            egui::ScrollArea::vertical()
-                .id_salt("winning")
-                .max_height(160.0)
-                .show(ui, |ui| {
-                    for &take in winning.iter().take(200) {
-                        let ids = indexed.ids_of(take);
-                        if ui
-                            .button(format!("Take {}", node_labels(&p.board, &ids)))
-                            .clicked()
-                        {
-                            chosen = Some(ids);
-                        }
-                    }
-                });
-            if let Some(ids) = chosen {
-                p.play_actions.write(PlayAction::Select(ids));
+            if let Some(analysis) = p.solver.analysis(position) {
+                let wins = analysis.winning_moves().count();
+                let summary = format!("Winning moves   {wins} / {}", analysis.moves.len());
+                if wins == 0 {
+                    ui.label(summary);
+                } else {
+                    egui::CollapsingHeader::new(summary)
+                        .id_salt(("winning", position))
+                        .show(ui, |ui| {
+                            egui::ScrollArea::vertical()
+                                .id_salt("winning_list")
+                                .max_height(145.)
+                                .show(ui, |ui| {
+                                    for take in analysis.winning_moves().take(200) {
+                                        let ids = indexed.ids_of(take);
+                                        let label =
+                                            format!("Select {}", node_labels(&p.board, &ids));
+                                        if action(
+                                            ui,
+                                            label,
+                                            !p.settings.is_bot(p.game.to_move()),
+                                            ui.available_width(),
+                                        ) {
+                                            p.play_actions.write(PlayAction::Select(ids));
+                                        }
+                                    }
+                                    if wins > 200 {
+                                        ui.small("Showing the first 200 moves");
+                                    }
+                                });
+                        });
+                }
             }
         }
     }
+    solver_status(ui, p);
 }
 
 fn hint_status(ui: &mut egui::Ui, p: &Panel) {
@@ -446,10 +529,23 @@ fn hint_status(ui: &mut egui::Ui, p: &Panel) {
     };
     match p.solver.analysis(&indexed.position) {
         Some(analysis) if analysis.winning_moves().next().is_some() => {
-            ui.colored_label(
-                egui::Color32::LIGHT_GREEN,
-                "Hint: the green nodes are a winning move.",
+            let hint = crate::render::hinted_nodes(
+                p.mode.get(),
+                &p.settings,
+                &p.current,
+                &p.solver,
+                &p.selection,
             );
+            if hint.is_empty() {
+                ui.label("Clear the selection to see a winning move.");
+            } else if hint.len() == p.selection.nodes.len() {
+                ui.colored_label(egui::Color32::LIGHT_GREEN, "This selection wins.");
+            } else {
+                ui.colored_label(
+                    egui::Color32::LIGHT_GREEN,
+                    "Add the green nodes for a winning move.",
+                );
+            }
         }
         Some(_) => {
             ui.colored_label(
@@ -457,78 +553,59 @@ fn hint_status(ui: &mut egui::Ui, p: &Panel) {
                 "No winning move: every move loses against perfect play.",
             );
         }
-        None => {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label("Looking for a winning move…");
-            });
-        }
+        None => {}
     }
 }
 
 fn solver_status(ui: &mut egui::Ui, p: &mut Panel) {
-    let stats = p.solver.stats();
     if let Some((query, elapsed)) = p.solver.running() {
         let description = query.describe();
         ui.horizontal(|ui| {
             ui.spinner();
             ui.label(format!("{description}… {:.1} s", elapsed.as_secs_f32()));
         });
-        ui.small(format!(
-            "{} positions cached, {} expanded",
-            stats.cached, stats.expanded
-        ));
-        if ui.button("⏹ Cancel").clicked() {
+        if ui.small_button("Cancel").clicked() {
             p.solver.stop();
         }
-        // Keep the spinner and counters moving.
         ui.ctx().request_repaint();
     } else if p.solver.has_stopped() {
-        ui.colored_label(
-            egui::Color32::from_rgb(255, 190, 90),
-            "Computation cancelled.",
-        );
         ui.horizontal(|ui| {
-            if ui.button("▶ Resume").clicked() {
+            ui.label("Computation paused");
+            if ui.button("Resume").clicked() {
                 p.solver.resume();
             }
-            let bot_stopped = p.current.position().is_some_and(|indexed| {
+        });
+        let bot_stopped = *p.mode.get() == Mode::Play
+            && p.current.position().is_some_and(|indexed| {
                 p.solver
                     .is_stopped(&Query::BotMove(indexed.position.clone()))
             });
-            if bot_stopped && ui.button("Let the bot play a quick move").clicked() {
-                p.play_actions.write(PlayAction::QuickBotMove);
+        if bot_stopped && ui.button("Let the bot play a quick move").clicked() {
+            p.play_actions.write(PlayAction::QuickBotMove);
+        }
+    }
+    if p.solver.last.is_some() || p.solver.running().is_some() || p.solver.has_stopped() {
+        ui.collapsing("Solver details", |ui| {
+            let stats = p.solver.stats();
+            ui.small(format!(
+                "{} cached   ·   {} expanded",
+                stats.cached, stats.expanded
+            ));
+            if let Some((what, took)) = p.solver.last {
+                ui.small(format!("{what}   ·   {:.2} s", took.as_secs_f32()));
+            }
+            if ui.small_button("Clear cache").clicked() {
+                p.solver.clear_cache();
             }
         });
     }
-    ui.horizontal(|ui| {
-        let last = p
-            .solver
-            .last
-            .map(|(what, took)| {
-                format!(
-                    " Last: {} in {:.2} s.",
-                    what.to_lowercase(),
-                    took.as_secs_f32()
-                )
-            })
-            .unwrap_or_default();
-        ui.small(format!("Cache: {} positions.{last}", stats.cached));
-        if ui
-            .small_button("Clear")
-            .on_hover_text("Forget all cached nimbers")
-            .clicked()
-        {
-            p.solver.clear_cache();
-        }
-    });
 }
 
 fn game_over_window(ctx: &egui::Context, p: &mut Panel, winner: Player) {
     let text = match (p.settings.opponent, p.settings.is_bot(winner)) {
         (Opponent::Bot, true) => "The bot wins!".to_owned(),
-        (Opponent::Bot, false) => "You win! 🎉".to_owned(),
-        (Opponent::Human, _) => format!("{} wins! 🎉", p.settings.name(winner)),
+        (Opponent::Bot, false) => "You win!".to_owned(),
+        (Opponent::Human, _) => format!("{} wins!", p.settings.name(winner)),
     };
     egui::Window::new("Game over")
         .anchor(egui::Align2::CENTER_TOP, [p.width.0 / 2.0, 24.0])
@@ -541,10 +618,10 @@ fn game_over_window(ctx: &egui::Context, p: &mut Panel, winner: Player) {
                 if ui.button("New game").clicked() {
                     p.play_actions.write(PlayAction::NewGame);
                 }
-                if ui.button("⟲ Undo").clicked() {
+                if ui.button("Undo").clicked() {
                     p.play_actions.write(PlayAction::Undo);
                 }
-                if ui.button("✏ Edit board").clicked() {
+                if ui.button("Edit board").clicked() {
                     p.next_mode.set(Mode::Edit);
                 }
             });
@@ -554,9 +631,10 @@ fn game_over_window(ctx: &egui::Context, p: &mut Panel, winner: Player) {
 /// Paints each node's number onto it.
 fn node_numbers(ctx: &egui::Context, p: &Panel) {
     let (camera, transform, projection) = *p.camera;
-    if let Projection::Orthographic(ortho) = projection
-        && ortho.scale > 1.6
-    {
+    let Projection::Orthographic(ortho) = projection else {
+        return;
+    };
+    if ortho.scale > 1.6 {
         return; // Too small to read.
     }
     let playing = *p.mode.get() == Mode::Play;
@@ -570,7 +648,7 @@ fn node_numbers(ctx: &egui::Context, p: &Panel) {
                 egui::pos2(screen.x, screen.y),
                 egui::Align2::CENTER_CENTER,
                 (i + 1).to_string(),
-                egui::FontId::proportional(12.0),
+                egui::FontId::monospace((10. / ortho.scale).clamp(10., 22.)),
                 egui::Color32::from_gray(35),
             );
         }
@@ -591,9 +669,10 @@ fn feedback(ui: &mut egui::Ui, p: &Panel) {
 
 fn controls(ui: &mut egui::Ui, rows: &[(&str, &str)]) {
     egui::CollapsingHeader::new("Controls")
-        .default_open(true)
+        .default_open(false)
         .show(ui, |ui| {
             egui::Grid::new("controls")
+                .max_col_width((ui.available_width() - 12.) / 2.)
                 .num_columns(2)
                 .striped(true)
                 .show(ui, |ui| {

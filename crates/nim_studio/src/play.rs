@@ -1,5 +1,7 @@
 //! Playing on the board: human moves, the bot, undo, hints and analysis demand.
 
+use std::collections::HashSet;
+
 use bevy::prelude::*;
 use bevy_egui::input::egui_wants_any_keyboard_input;
 use taking_game::Position;
@@ -33,18 +35,17 @@ impl Plugin for PlayPlugin {
                     update_current,
                     bot_play,
                     update_current,
-                    demand,
                 )
                     .chain()
-                    .in_set(PlaySystems)
+                    .in_set(PositionSystems)
                     .run_if(in_state(Mode::Play)),
             );
     }
 }
 
-/// Play mode's systems, which decide what the solver should work on.
+/// Finish applying edits or moves before requesting solver work.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
-pub struct PlaySystems;
+pub struct PositionSystems;
 
 #[derive(Resource, Default, Deref, DerefMut)]
 pub struct CurrentGame(pub Game);
@@ -62,8 +63,8 @@ pub struct PlaySettings {
     pub bot_player: Player,
     /// Whether the analysis panel is open.
     pub analysis: bool,
-    /// List every winning move in the analysis panel.
-    pub list_moves: bool,
+    /// Explicit one-position request, independent of hints and move analysis.
+    pub nimber_for: Option<Position>,
     /// The position whose winning move is being hinted at.
     pub hint_for: Option<Position>,
     /// Seconds the bot waits before moving, so its moves can be followed.
@@ -76,7 +77,7 @@ impl Default for PlaySettings {
             opponent: Opponent::Bot,
             bot_player: Player::Second,
             analysis: false,
-            list_moves: true,
+            nimber_for: None,
             hint_for: None,
             bot_delay: 0.6,
         }
@@ -106,11 +107,17 @@ pub struct Current {
     /// The position left by taking the selection, or why that is illegal;
     /// `None` without a selection.
     pub after_selection: Option<Result<Position, MoveError>>,
+    /// Live, unselected nodes that can extend a nonempty selection.
+    pub additions: HashSet<NodeId>,
     /// When the last move was played, in seconds since startup.
     pub last_move_at: f32,
 }
 
 impl Current {
+    pub fn can_toggle(&self, selection: &Selection, id: NodeId) -> bool {
+        selection.nodes.is_empty() || selection.contains(id) || self.additions.contains(&id)
+    }
+
     pub fn position(&self) -> Option<&Indexed> {
         self.indexed.as_ref()?.as_ref().ok()
     }
@@ -137,6 +144,7 @@ fn is_human_turn(game: &Game, settings: &PlaySettings) -> bool {
 fn mouse_input(
     buttons: Res<ButtonInput<MouseButton>>,
     pointer: Res<Pointer>,
+    current: Res<Current>,
     board: Res<CurrentBoard>,
     game: Res<CurrentGame>,
     settings: Res<PlaySettings>,
@@ -149,7 +157,9 @@ fn mouse_input(
         return;
     }
     if let Some(node) = pointer.node {
-        selection.toggle(node);
+        if current.can_toggle(&selection, node) {
+            selection.toggle(node);
+        }
     } else if let Some(line) = pointer.line {
         // Clicking a line selects all of its remaining nodes.
         selection.nodes = board.lines()[line]
@@ -218,6 +228,7 @@ fn apply_actions(
     for action in actions.read() {
         match action {
             PlayAction::NewGame => {
+                settings.hint_for = None;
                 game.0 = Game::default();
                 selection.clear();
                 current.last_move_at = time.elapsed_secs();
@@ -248,7 +259,11 @@ fn apply_actions(
                 }
             }
             PlayAction::Select(nodes) => {
-                selection.nodes = nodes.clone();
+                if is_human_turn(&game, &settings)
+                    && board.check_move(nodes, |id| !game.is_taken(id)).is_ok()
+                {
+                    selection.nodes.clone_from(nodes);
+                }
             }
             PlayAction::Undo | PlayAction::Redo => {
                 let undo = matches!(action, PlayAction::Undo);
@@ -288,6 +303,7 @@ fn apply_actions(
                 if let Some(take) = quick_move(&board, &game) {
                     game.play(&board, &take)
                         .expect("a single live node is a legal move");
+                    selection.clear();
                     current.last_move_at = time.elapsed_secs();
                 }
             }
@@ -314,6 +330,15 @@ fn update_current(
     let live = |id| !game.is_taken(id);
     if board_changed {
         current.indexed = Some(board.indexed(live));
+    }
+    current.additions.clear();
+    if !selection.nodes.is_empty() {
+        current.additions.extend(
+            board
+                .lines_covering(&selection.nodes)
+                .flat_map(|line| line.nodes().iter().copied())
+                .filter(|&id| live(id) && !selection.contains(id)),
+        );
     }
     current.after_selection = if selection.nodes.is_empty() {
         None
@@ -372,26 +397,131 @@ fn bot_play(
     }
 }
 
-fn demand(
+pub fn demand(
+    mode: Res<State<Mode>>,
     board: Res<CurrentBoard>,
     game: Res<CurrentGame>,
-    settings: Res<PlaySettings>,
+    mut settings: ResMut<PlaySettings>,
     current: Res<Current>,
     mut demand: ResMut<Demand>,
 ) {
-    let Some(indexed) = current.position() else {
-        return;
-    };
-    let over = game.winner(&board).is_some();
-    if !over && !is_human_turn(&game, &settings) {
-        demand.push(Query::BotMove(indexed.position.clone()));
+    let position = current.position().map(|indexed| &indexed.position);
+    if settings.nimber_for.as_ref() != position && settings.nimber_for.is_some() {
+        settings.nimber_for = None;
     }
-    if settings.analysis || settings.hint_for.as_ref() == Some(&indexed.position) {
-        demand.push(Query::Analyse(indexed.position.clone()));
+    if settings.hint_for.is_some() && settings.hint_for.as_ref() != position {
+        settings.hint_for = None;
     }
-    if settings.analysis
+    let Some(position) = position else { return };
+    let playing = *mode.get() == Mode::Play;
+    if playing && !is_human_turn(&game, &settings) && game.winner(&board).is_none() {
+        demand.push(Query::BotMove(position.clone()));
+    }
+    if playing && (settings.analysis || settings.hint_for.is_some()) {
+        demand.push(Query::Analyse(position.clone()));
+    } else if settings.nimber_for.is_some() {
+        demand.push(Query::Nimber(position.clone()));
+    }
+    if playing
+        && settings.analysis
         && let Some(Ok(after)) = &current.after_selection
     {
         demand.push(Query::Nimber(after.clone()));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::Board;
+
+    #[test]
+    fn nimber_requests_are_position_specific_and_do_not_reveal_moves() {
+        for mode in [Mode::Edit, Mode::Play] {
+            let board = crate::presets::Preset::Kayles(8).board();
+            let indexed = board.indexed(|_| true).unwrap();
+            let position = indexed.position.clone();
+            let mut app = App::new();
+            app.insert_resource(State::new(mode))
+                .insert_resource(CurrentBoard(board))
+                .init_resource::<CurrentGame>()
+                .init_resource::<PlaySettings>()
+                .init_resource::<Demand>()
+                .insert_resource(Current {
+                    indexed: Some(Ok(indexed)),
+                    ..default()
+                })
+                .add_systems(Update, demand);
+            app.update();
+            assert!(app.world().resource::<Demand>().0.is_empty());
+            app.world_mut().resource_mut::<PlaySettings>().nimber_for = Some(position.clone());
+            app.update();
+            assert_eq!(
+                app.world().resource::<Demand>().0,
+                [Query::Nimber(position)]
+            );
+            let settings = app.world().resource::<PlaySettings>();
+            assert!(!settings.analysis && settings.hint_for.is_none());
+
+            app.world_mut().resource_mut::<Demand>().0.clear();
+            let changed = Board::default().indexed(|_| true);
+            app.world_mut().resource_mut::<Current>().indexed = Some(changed);
+            app.update();
+            assert!(app.world().resource::<Demand>().0.is_empty());
+            assert!(app.world().resource::<PlaySettings>().nimber_for.is_none());
+        }
+    }
+
+    #[test]
+    fn clicks_follow_all_common_lines_and_never_add_an_illegal_node() {
+        let mut board = Board::default();
+        let [a, b, c, d, e, taken, solo] =
+            std::array::from_fn(|i| board.add_node(Vec2::X * i as f32));
+        board.add_line([a, b, c, taken]).unwrap();
+        board.add_line([a, b, d]).unwrap();
+        board.add_line([a, e]).unwrap();
+        board.add_line([b, e]).unwrap();
+        let mut game = Game::default();
+        game.play(&board, &[taken]).unwrap();
+
+        let mut app = App::new();
+        app.insert_resource(CurrentBoard(board))
+            .insert_resource(CurrentGame(game))
+            .insert_resource(PlaySettings {
+                opponent: Opponent::Human,
+                ..default()
+            })
+            .init_resource::<Current>()
+            .init_resource::<Selection>()
+            .init_resource::<Pointer>()
+            .init_resource::<ButtonInput<MouseButton>>()
+            .add_systems(Update, (mouse_input, update_current).chain());
+        let mut click = |id, selected: &[NodeId], additions: &[NodeId]| {
+            *app.world_mut().resource_mut::<Pointer>() = Pointer {
+                node: Some(id),
+                world: Some(Vec2::ZERO),
+                ..default()
+            };
+            let mut buttons = ButtonInput::default();
+            buttons.press(MouseButton::Left);
+            app.insert_resource(buttons);
+            app.update();
+            assert_eq!(app.world().resource::<Selection>().nodes, selected);
+            assert_eq!(
+                app.world().resource::<Current>().additions,
+                additions.iter().copied().collect()
+            );
+        };
+        click(a, &[a], &[b, c, d, e]);
+        click(b, &[a, b], &[c, d]);
+        // E shares a line with each node individually but not both together.
+        click(e, &[a, b], &[c, d]);
+        click(c, &[a, b, c], &[]);
+        click(d, &[a, b, c], &[]);
+        click(c, &[a, b], &[c, d]);
+        click(b, &[a], &[b, c, d, e]);
+        click(a, &[], &[]);
+        click(solo, &[solo], &[]);
+        click(a, &[solo], &[]);
     }
 }

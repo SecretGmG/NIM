@@ -5,6 +5,8 @@ use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 use bevy_egui::input::EguiWantsInput;
 
+use crate::editor::EditAction;
+use crate::model::NodeId;
 use crate::play::CurrentGame;
 use crate::render::{LINE_WIDTH, NODE_RADIUS};
 use crate::state::{CurrentBoard, FitView, Mode, PanelWidth, Pointer};
@@ -19,7 +21,7 @@ impl Plugin for CameraPlugin {
             .add_systems(Startup, spawn_camera)
             .add_systems(
                 PreUpdate,
-                (pan_and_zoom, fit_view, update_pointer)
+                (fit_view, update_pointer, pan_and_zoom)
                     .chain()
                     .after(bevy_egui::EguiPreUpdateSet::ProcessInput),
             );
@@ -34,32 +36,80 @@ fn spawn_camera(mut commands: Commands, mut fit: ResMut<FitView>) {
 const MIN_SCALE: f32 = 0.05;
 const MAX_SCALE: f32 = 20.0;
 
+pub const DRAG_THRESHOLD: f32 = 4.0;
+
+struct Pan {
+    button: MouseButton,
+    origin: Vec2,
+    last: Vec2,
+    dragged: bool,
+    node: Option<NodeId>,
+}
+
+impl Pan {
+    fn advance(&mut self, cursor: Vec2) -> Vec2 {
+        self.dragged |= self.origin.distance(cursor) > DRAG_THRESHOLD;
+        if !self.dragged {
+            return Vec2::ZERO;
+        }
+        cursor - std::mem::replace(&mut self.last, cursor)
+    }
+
+    fn deletion(&self, hovered: Option<NodeId>) -> Option<NodeId> {
+        self.node
+            .filter(|&id| self.button == MouseButton::Right && !self.dragged && hovered == Some(id))
+    }
+}
+
 fn pan_and_zoom(
     camera: Single<(&mut Transform, &mut Projection), With<Camera2d>>,
     window: Single<&Window, With<PrimaryWindow>>,
     buttons: Res<ButtonInput<MouseButton>>,
     scroll: Res<AccumulatedMouseScroll>,
-    egui: Res<EguiWantsInput>,
-    mut last_cursor: Local<Option<Vec2>>,
+    pointer: Res<Pointer>,
+    mode: Res<State<Mode>>,
+    mut actions: MessageWriter<EditAction>,
+    mut pan: Local<Option<Pan>>,
 ) {
     let (mut transform, mut projection) = camera.into_inner();
     let Projection::Orthographic(ortho) = projection.as_mut() else {
         return;
     };
-    let cursor = window.cursor_position();
-    let panning = buttons.pressed(MouseButton::Right) || buttons.pressed(MouseButton::Middle);
-    if panning
-        && let (Some(now), Some(before)) = (cursor, *last_cursor)
-        && !egui.is_using_pointer()
-    {
-        // Screen y points down, world y up.
-        let delta = (now - before) * ortho.scale;
+    let Some(cursor) = window.cursor_position().filter(|_| pointer.world.is_some()) else {
+        *pan = None;
+        return;
+    };
+    if buttons.pressed(MouseButton::Left) {
+        *pan = None;
+        return;
+    }
+    for button in [MouseButton::Right, MouseButton::Middle] {
+        if buttons.just_pressed(button) {
+            *pan = Some(Pan {
+                button,
+                origin: cursor,
+                last: cursor,
+                dragged: false,
+                node: pointer.node,
+            });
+        }
+    }
+    if let Some(gesture) = pan.as_mut() {
+        let delta = gesture.advance(cursor) * ortho.scale;
         transform.translation.x -= delta.x;
         transform.translation.y += delta.y;
+        if buttons.just_released(gesture.button)
+            && *mode.get() == Mode::Edit
+            && let Some(id) = gesture.deletion(pointer.node)
+        {
+            actions.write(EditAction::DeleteNode(id));
+        }
+        if !buttons.pressed(gesture.button) {
+            *pan = None;
+        }
+        return;
     }
-    *last_cursor = cursor;
-
-    if egui.wants_any_pointer_input() || scroll.delta.y == 0.0 {
+    if scroll.delta.y == 0.0 {
         return;
     }
     let steps = match scroll.unit {
@@ -70,12 +120,10 @@ fn pan_and_zoom(
     let new = (old * 0.85f32.powf(steps)).clamp(MIN_SCALE, MAX_SCALE);
     ortho.scale = new;
     // Zoom about the cursor: keep the world point under it fixed.
-    if let Some(cursor) = cursor {
-        let offset = cursor - window.size() / 2.0;
-        let offset = Vec2::new(offset.x, -offset.y);
-        let shift = offset * (old - new);
-        transform.translation += shift.extend(0.0);
-    }
+    let offset = cursor - window.size() / 2.0;
+    let offset = Vec2::new(offset.x, -offset.y);
+    let shift = offset * (old - new);
+    transform.translation += shift.extend(0.0);
 }
 
 fn fit_view(
@@ -110,11 +158,16 @@ fn fit_view(
     transform.translation = Vec3::new(centre.x - offset, centre.y, transform.translation.z);
 }
 
+fn on_board(x: f32, panel_width: f32, ui_busy: bool) -> bool {
+    panel_width > 0. && x >= panel_width && !ui_busy
+}
+
 fn update_pointer(
     mut pointer: ResMut<Pointer>,
     camera: Single<(&Camera, &GlobalTransform, &Projection), With<Camera2d>>,
     window: Single<&Window, With<PrimaryWindow>>,
     egui: Res<EguiWantsInput>,
+    panel: Res<PanelWidth>,
     board: Res<CurrentBoard>,
     game: Res<CurrentGame>,
     mode: Res<State<Mode>>,
@@ -126,7 +179,9 @@ fn update_pointer(
     };
     let world = window
         .cursor_position()
-        .filter(|_| !egui.wants_any_pointer_input())
+        // The custom egui root uses the background layer. Empty panel
+        // space and first-frame clicks may not be claimed by egui.
+        .filter(|pos| on_board(pos.x, panel.0, egui.wants_any_pointer_input()))
         .and_then(|cursor| camera.viewport_to_world_2d(camera_transform, cursor).ok());
     let playing = *mode.get() == Mode::Play;
     let live = |id| !playing || !game.is_taken(id);
@@ -137,11 +192,46 @@ fn update_pointer(
     });
     let line = world
         .filter(|_| node.is_none())
-        .and_then(|pos| board.line_at(pos, LINE_WIDTH / 2.0 + 3.0 * scale, live));
+        .and_then(|pos| board.line_at(pos, LINE_WIDTH / 2.0 + 6.0 * scale, live));
     *pointer = Pointer {
         world,
         scale,
         node,
         line,
     };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn panel_blocks_input_even_when_egui_has_not_claimed_it() {
+        assert!(!on_board(280., 300., false));
+        assert!(!on_board(600., 0., false));
+        assert!(!on_board(600., 300., true));
+        assert!(on_board(600., 300., false));
+    }
+
+    #[test]
+    fn only_a_right_click_on_the_same_node_deletes() {
+        let node = Some(NodeId(3));
+        let mut pan = Pan {
+            button: MouseButton::Right,
+            origin: Vec2::ZERO,
+            last: Vec2::ZERO,
+            dragged: false,
+            node,
+        };
+        assert_eq!(pan.advance(Vec2::X), Vec2::ZERO);
+        assert_eq!(pan.deletion(node), node);
+        assert_eq!(pan.deletion(Some(NodeId(2))), None);
+        assert_eq!(pan.deletion(None), None);
+        pan.button = MouseButton::Middle;
+        assert_eq!(pan.deletion(node), None);
+        pan.button = MouseButton::Right;
+        assert_eq!(pan.advance(Vec2::X * 10.), Vec2::X * 10.);
+        pan.advance(Vec2::ZERO);
+        assert_eq!(pan.deletion(node), None);
+    }
 }

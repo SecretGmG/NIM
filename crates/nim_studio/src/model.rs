@@ -190,6 +190,13 @@ impl Board {
         }))
     }
 
+    /// All lines containing the whole selection, including overlapping lines.
+    pub fn lines_covering(&self, nodes: &[NodeId]) -> impl Iterator<Item = &Line> {
+        self.lines
+            .iter()
+            .filter(move |line| nodes.iter().all(|&id| line.contains(id)))
+    }
+
     /// Whether taking `take` is a legal move when only `live` nodes remain:
     /// a nonempty set of live nodes that lie together on one line. A node on
     /// no line forms a line on its own.
@@ -204,16 +211,7 @@ impl Board {
         if take.iter().any(|&id| self.node(id).is_none() || !live(id)) {
             return Err(MoveError::NotLive);
         }
-        let distinct: HashSet<NodeId> = take.iter().copied().collect();
-        if distinct.len() == 1 {
-            return Ok(());
-        }
-        let on_one_line = self
-            .lines
-            .iter()
-            .filter(|line| line.contains(first))
-            .any(|line| distinct.iter().all(|&id| line.contains(id)));
-        if on_one_line {
+        if take.iter().all(|&id| id == first) || self.lines_covering(take).next().is_some() {
             Ok(())
         } else {
             Err(MoveError::NotOnOneLine)
@@ -545,7 +543,7 @@ fn cross(a: Vec2, b: Vec2) -> f32 {
     a.perp_dot(b)
 }
 
-fn segment_distance(p: Vec2, a: Vec2, b: Vec2) -> f32 {
+pub(crate) fn segment_distance(p: Vec2, a: Vec2, b: Vec2) -> f32 {
     let ab = b - a;
     let t = if ab.length_squared() > 0.0 {
         ((p - a).dot(ab) / ab.length_squared()).clamp(0.0, 1.0)

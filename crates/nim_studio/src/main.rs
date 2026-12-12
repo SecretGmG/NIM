@@ -4,6 +4,7 @@
 // Bevy systems receive everything they touch as parameters.
 #![allow(clippy::too_many_arguments)]
 
+mod background;
 mod camera;
 mod editor;
 mod model;
@@ -40,11 +41,17 @@ fn main() {
         .init_resource::<Demand>()
         .add_plugins((
             camera::CameraPlugin,
+            background::BackgroundPlugin,
             editor::EditorPlugin,
             play::PlayPlugin,
             render::RenderPlugin,
             ui::UiPlugin,
         ))
-        .add_systems(Update, solver::run_solver.after(play::PlaySystems))
+        .add_systems(
+            Update,
+            (play::demand, solver::run_solver)
+                .chain()
+                .after(play::PositionSystems),
+        )
         .run();
 }

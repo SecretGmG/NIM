@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use bevy::prelude::*;
 use bevy::sprite_render::AlphaMode2d;
 
+use crate::editor::LineStroke;
 use crate::model::{LineShape, NodeId};
 use crate::play::{Current, CurrentGame, PlaySettings};
 use crate::solver::Solver;
@@ -14,10 +15,12 @@ use crate::state::{CurrentBoard, Feedback, Mode, Pointer, Selection};
 /// The radius of a node, in world units.
 pub const NODE_RADIUS: f32 = 14.0;
 /// The width of a line's stroke, in world units.
-pub const LINE_WIDTH: f32 = 12.0;
+pub const LINE_WIDTH: f32 = 4.0;
 
-const BACKGROUND: Color = Color::srgb(0.09, 0.10, 0.12);
-const NODE: Color = Color::srgb(0.92, 0.93, 0.95);
+const BACKGROUND: Color = Color::srgb(0.047, 0.067, 0.106);
+const NODE: Color = Color::srgb(0.88, 0.93, 0.97);
+const AVAILABLE: Color = Color::srgb(0.74, 0.91, 1.);
+const UNAVAILABLE: Color = Color::srgb(0.60, 0.66, 0.74);
 const TAKEN: Color = Color::srgba(0.6, 0.6, 0.65, 0.12);
 const SELECTED: Color = Color::srgb(1.0, 0.78, 0.2);
 const HINT: Color = Color::srgb(0.3, 0.9, 0.45);
@@ -60,10 +63,10 @@ struct NodeVisual(NodeId);
 
 /// The colour of line `index`: hues spread by the golden angle.
 fn line_colour(index: usize, selected: bool, fill: bool) -> Color {
-    let hue = (index as f32 * 137.508) % 360.0;
-    let lightness = if selected { 0.72 } else { 0.5 };
-    let alpha = if fill { 0.22 } else { 1.0 };
-    Color::hsla(hue, 0.55, lightness, alpha)
+    let hue = (166. + index as f32 * 137.508) % 360.0;
+    let lightness = if selected { 0.86 } else { 0.65 };
+    let alpha = if fill { 0.13 } else { 1.0 };
+    Color::hsla(hue, 0.46, lightness, alpha)
 }
 
 fn rebuild_board(
@@ -172,6 +175,7 @@ pub fn hinted_nodes(
     settings: &PlaySettings,
     current: &Current,
     solver: &Solver,
+    selection: &Selection,
 ) -> Vec<NodeId> {
     if *mode != Mode::Play {
         return Vec::new();
@@ -182,9 +186,12 @@ pub fn hinted_nodes(
     if settings.hint_for.as_ref() != Some(&indexed.position) {
         return Vec::new();
     }
-    let take = solver
-        .analysis(&indexed.position)
-        .and_then(|analysis| analysis.winning_moves().next());
+    let selected = indexed.nodes_of(selection.nodes.iter().copied());
+    let take = solver.analysis(&indexed.position).and_then(|analysis| {
+        analysis
+            .winning_moves()
+            .find(|take| take & selected == selected)
+    });
     take.map(|take| indexed.ids_of(take)).unwrap_or_default()
 }
 
@@ -201,7 +208,7 @@ fn colour_nodes(
     time: Res<Time>,
 ) {
     let playing = *mode.get() == Mode::Play;
-    let hint = hinted_nodes(mode.get(), &settings, &current, &solver);
+    let hint = hinted_nodes(mode.get(), &settings, &current, &solver, &selection);
     for (node, handle) in &nodes {
         let id = node.0;
         let colour = if playing && game.is_taken(id) {
@@ -212,6 +219,12 @@ fn colour_nodes(
             SELECTED
         } else if hint.contains(&id) {
             HINT
+        } else if playing && !selection.nodes.is_empty() && !settings.is_bot(game.to_move()) {
+            if current.additions.contains(&id) {
+                AVAILABLE
+            } else {
+                UNAVAILABLE
+            }
         } else {
             NODE
         };
@@ -232,6 +245,7 @@ fn draw_highlights(
     mode: Res<State<Mode>>,
     selection: Res<Selection>,
     pointer: Res<Pointer>,
+    stroke: Res<LineStroke>,
     settings: Res<PlaySettings>,
     current: Res<Current>,
     solver: Res<Solver>,
@@ -247,19 +261,40 @@ fn draw_highlights(
         }
     };
 
-    if let Some(id) = pointer.node {
+    if playing && !selection.nodes.is_empty() && !settings.is_bot(game.to_move()) {
+        for &id in &current.additions {
+            ring(&mut gizmos, id, 3., AVAILABLE.with_alpha(0.5));
+        }
+    }
+    if let Some(id) = pointer.node
+        && (!playing || (!settings.is_bot(game.to_move()) && current.can_toggle(&selection, id)))
+    {
         ring(&mut gizmos, id, 4.0, Color::WHITE);
     }
-    for &id in &selection.nodes {
+    let drawing = !playing && !stroke.nodes.is_empty();
+    let preview = if drawing {
+        &stroke.nodes
+    } else {
+        &selection.nodes
+    };
+    if drawing
+        && pointer.node.is_none()
+        && let Some(&last) = preview.last()
+        && let (Some(start), Some(cursor)) = (board.pos(last), pointer.world)
+    {
+        gizmos.line_2d(start, cursor, SELECTED);
+    }
+    for &id in preview {
         ring(&mut gizmos, id, 7.0, SELECTED);
     }
     let pulse = 0.5 + 0.5 * (time.elapsed_secs() * 5.0).sin();
-    for id in hinted_nodes(mode.get(), &settings, &current, &solver) {
+    for id in hinted_nodes(mode.get(), &settings, &current, &solver, &selection) {
         ring(&mut gizmos, id, 5.0 + 4.0 * pulse, HINT);
     }
 
     // The line under the cursor, outlined.
-    if let Some(line) = pointer.line.and_then(|line| board.lines().get(line))
+    if !drawing
+        && let Some(line) = pointer.line.and_then(|line| board.lines().get(line))
         && let Some(shape) = LineShape::of(&board.line_points(line, live))
     {
         for (a, b) in shape.segments() {
@@ -268,12 +303,8 @@ fn draw_highlights(
     }
 
     // In the editor, preview the line the selection would make.
-    if !playing && selection.nodes.len() >= 2 {
-        let points: Vec<Vec2> = selection
-            .nodes
-            .iter()
-            .filter_map(|&id| board.pos(id))
-            .collect();
+    if !playing && preview.len() >= 2 {
+        let points: Vec<Vec2> = preview.iter().filter_map(|&id| board.pos(id)).collect();
         if let Some(shape) = LineShape::of(&points) {
             for (a, b) in shape.segments() {
                 gizmos.line_2d(a, b, SELECTED.with_alpha(0.7));

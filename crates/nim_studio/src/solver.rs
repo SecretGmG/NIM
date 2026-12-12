@@ -31,7 +31,7 @@ impl Query {
     pub fn describe(&self) -> &'static str {
         match self {
             Query::Analyse(_) => "Analysing the position",
-            Query::Nimber(_) => "Evaluating the selection",
+            Query::Nimber(_) => "Computing nimber",
             Query::BotMove(_) => "Bot is thinking",
         }
     }
@@ -245,6 +245,7 @@ impl Solver {
 /// Starts, cancels and collects solver jobs according to this frame's demand.
 pub fn run_solver(mut solver: ResMut<Solver>, mut demand: ResMut<Demand>) {
     solver.poll();
+    solver.stopped.retain(|query| demand.0.contains(query));
     let wanted: Vec<Query> = demand
         .0
         .drain(..)
