@@ -52,26 +52,26 @@ pub fn analyse(
 
 /// A move leaving nimber zero, if there is one.
 ///
-/// Unlike [`analyse`], this stops at the first winning move and only solves
-/// the position itself when that is cheaper than trying moves one by one.
+/// Unlike [`analyse`], this never computes a nimber: it only asks whether
+/// positions are zero, which usually needs a small part of the game tree.
 pub fn winning_move(
     evaluator: &Evaluator,
     position: &Position,
     cancel: &AtomicBool,
 ) -> Result<Option<Nodes>, Cancelled> {
+    if evaluator.try_has_nimber(&position.parts(), 0, cancel)? {
+        return Ok(None);
+    }
+    // Deciding the position usually cached the zero option it found.
     let moves = position.moves();
     let after = |take: Nodes| position.play(take).parts();
-    // Moves whose result is already known cost nothing.
     for &take in &moves {
         if evaluator.cached_nimber(&after(take)) == Some(0) {
             return Ok(Some(take));
         }
     }
-    if nimber(evaluator, position, cancel)? == 0 {
-        return Ok(None);
-    }
     for &take in &moves {
-        if evaluator.try_nimber(&after(take), cancel)? == 0 {
+        if evaluator.try_has_nimber(&after(take), 0, cancel)? {
             return Ok(Some(take));
         }
     }

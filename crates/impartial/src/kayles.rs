@@ -33,6 +33,10 @@ impl Component for Kayles {
         options
     }
 
+    fn weight(&self) -> usize {
+        self.0
+    }
+
     fn known_nimber(&self) -> Option<usize> {
         (self.0 <= 2).then_some(self.0)
     }

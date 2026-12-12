@@ -520,7 +520,7 @@ pub(crate) fn union(parents: &mut [u8], a: u8, b: u8) {
 }
 
 /// SplitMix64 finaliser.
-fn mix(mut x: u64) -> u64 {
+pub(crate) fn mix(mut x: u64) -> u64 {
     x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
     x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
     x ^ (x >> 31)

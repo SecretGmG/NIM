@@ -3,28 +3,37 @@
 //! A position is described as a disjunctive sum of independent
 //! [`Component`]s. The nimber of a sum is the XOR of the nimbers of its parts,
 //! and the nimber of a component is the minimum excludant (mex) of the nimbers
-//! of its options. [`Evaluator`] computes these values with a memoised
-//! depth-first search that is shared between worker threads:
+//! of its options. [`Evaluator`] combines two memoised searches that share one
+//! cache and all worker threads:
 //!
-//! * every component is claimed in a sharded cache before it is expanded, so
-//!   workers rarely duplicate each other's work;
-//! * an option whose component is currently being expanded by another worker is
-//!   deferred until all other options have been examined, and only computed a
-//!   second time if it is still unfinished by then (workers never block on each
-//!   other, which keeps rayon's work stealing deadlock free);
-//! * the top `parallel_depth` levels of the search tree fan out with rayon.
+//! * a lazy search decides questions like "is the nimber zero?" (or any other
+//!   value). It needs one witness option wherever such an option exists, looks
+//!   for cached witnesses before building options it may not need, and only
+//!   examines all options of positions that really have the nimber in
+//!   question. [`Evaluator::nimber`] asks it for 0, 1, 2, … in turn;
+//! * an exhaustive search computes exact nimbers by mex over all options. The
+//!   lazy search uses it for the smaller parts of sums.
+//!
+//! Both claim components in a sharded cache while working on them, so
+//! workers rarely duplicate each other's work: a component another worker is
+//! busy with is postponed until all other options have been examined, and only
+//! computed a second time if it is still unfinished by then (workers never
+//! block on each other, which keeps rayon's work stealing deadlock free).
 
 mod cache;
 pub mod kayles;
+mod prove;
 
 use std::{
     hash::Hash,
+    ops::ControlFlow,
     sync::atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
 use rayon::{ThreadPool, ThreadPoolBuilder, prelude::*};
 
-use cache::{Cache, Probe};
+use cache::{Cache, Probe, Set};
+use prove::{Prover, Stop};
 
 /// One independent part of an impartial game.
 pub trait Component: Clone + Send + Sync {
@@ -40,9 +49,45 @@ pub trait Component: Clone + Send + Sync {
     /// the listed components; the empty sum is the terminal position.
     fn options(&self) -> Vec<Vec<Self>>;
 
+    /// Generates the options one at a time until `visit` breaks, so that a
+    /// search needing only one suitable option can skip building the rest.
+    fn visit_options(&self, visit: &mut dyn FnMut(Vec<Self>) -> ControlFlow<()>) {
+        for option in self.options() {
+            if visit(option).is_break() {
+                return;
+            }
+        }
+    }
+
     /// The nimber, if it is known without searching (for example a heap).
     fn known_nimber(&self) -> Option<usize> {
         None
+    }
+
+    /// A rough measure of how expensive the component is to evaluate, such as
+    /// its number of nodes. Of the parts of a sum, the heaviest is searched
+    /// lazily and the others are evaluated exhaustively.
+    fn weight(&self) -> usize {
+        0
+    }
+
+    /// A cheap hash, equal for components with equal keys, if the component
+    /// type has one. It lets searches skip options that cannot be cached yet
+    /// without building them (see [`Self::visit_options_where`]).
+    fn invariant(&self) -> Option<u64> {
+        None
+    }
+
+    /// Visits options that may be cached, until `visit` breaks: options with a
+    /// component whose [`invariant`](Self::invariant) is not `wanted` can be
+    /// skipped without being built. This is a shortcut, so implementations
+    /// may skip any option; the default visits none.
+    fn visit_options_where(
+        &self,
+        wanted: &dyn Fn(u64) -> bool,
+        visit: &mut dyn FnMut(Vec<Self>) -> ControlFlow<()>,
+    ) {
+        let _ = (wanted, visit);
     }
 
     /// A cheap certificate that the nimber is zero, typically a mirror
@@ -84,16 +129,22 @@ pub struct Stats {
     pub duplicated: usize,
     /// Components resolved by [`Component::is_zero_by_symmetry`].
     pub symmetric: usize,
+    /// Large components searched without evaluating all their options.
+    pub searched: usize,
 }
 
 /// Memoised, multi-threaded nimber computation for one component type.
 pub struct Evaluator<C: Component> {
     cache: Cache<C::Key>,
+    active: Set<C::Key>,
+    /// The invariants of all components with a cached nimber.
+    invariants: Set<u64>,
     pool: ThreadPool,
     parallel_depth: usize,
     expanded: AtomicUsize,
     duplicated: AtomicUsize,
     symmetric: AtomicUsize,
+    searched: AtomicUsize,
 }
 
 impl<C: Component> Default for Evaluator<C> {
@@ -111,11 +162,14 @@ impl<C: Component> Evaluator<C> {
     pub fn with_threads(threads: usize) -> Self {
         Self {
             cache: Cache::new(),
+            active: Set::new(),
+            invariants: Set::new(),
             pool: build_pool(threads),
             parallel_depth: default_parallel_depth(threads),
             expanded: AtomicUsize::new(0),
             duplicated: AtomicUsize::new(0),
             symmetric: AtomicUsize::new(0),
+            searched: AtomicUsize::new(0),
         }
     }
 
@@ -134,6 +188,30 @@ impl<C: Component> Evaluator<C> {
         self.parallel_depth = depth;
     }
 
+    /// Whether the sum of `parts` has nimber `target`. Asking whether a
+    /// position is zero is typically much cheaper than computing its nimber.
+    pub fn has_nimber(&self, parts: &[C], target: usize) -> bool {
+        self.try_has_nimber(parts, target, &AtomicBool::new(false))
+            .expect("not cancelled")
+    }
+
+    /// Like [`Self::has_nimber`], but gives up once `cancel` is set.
+    pub fn try_has_nimber(
+        &self,
+        parts: &[C],
+        target: usize,
+        cancel: &AtomicBool,
+    ) -> Result<bool, Cancelled> {
+        let prover = Prover {
+            search: Search { eval: self, cancel },
+        };
+        let stop = Stop {
+            flag: cancel,
+            parent: None,
+        };
+        self.pool.install(|| prover.sum(parts, target, &stop))
+    }
+
     /// The nimber of the sum of `parts`.
     pub fn nimber(&self, parts: &[C]) -> usize {
         self.try_nimber(parts, &AtomicBool::new(false))
@@ -143,8 +221,20 @@ impl<C: Component> Evaluator<C> {
     /// The nimber of the sum of `parts`, giving up once `cancel` is set.
     /// Everything finished before cancellation stays cached.
     pub fn try_nimber(&self, parts: &[C], cancel: &AtomicBool) -> Result<usize, Cancelled> {
-        let search = Search { eval: self, cancel };
-        self.pool.install(|| search.sum(parts, 0))
+        let prover = Prover {
+            search: Search { eval: self, cancel },
+        };
+        let stop = Stop {
+            flag: cancel,
+            parent: None,
+        };
+        self.pool.install(|| {
+            let mut target = 0;
+            while !prover.sum(parts, target, &stop)? {
+                target += 1;
+            }
+            Ok(target)
+        })
     }
 
     /// The nimber of the sum of `parts` if every part is already cached.
@@ -165,13 +255,20 @@ impl<C: Component> Evaluator<C> {
             expanded: self.expanded.load(Ordering::Relaxed),
             duplicated: self.duplicated.load(Ordering::Relaxed),
             symmetric: self.symmetric.load(Ordering::Relaxed),
+            searched: self.searched.load(Ordering::Relaxed),
         }
     }
 
     /// Forgets all cached nimbers and resets the statistics.
     pub fn clear(&self) {
         self.cache.clear();
-        for counter in [&self.expanded, &self.duplicated, &self.symmetric] {
+        self.invariants.clear();
+        for counter in [
+            &self.expanded,
+            &self.duplicated,
+            &self.symmetric,
+            &self.searched,
+        ] {
             counter.store(0, Ordering::Relaxed);
         }
     }
@@ -185,6 +282,15 @@ impl<C: Component> Evaluator<C> {
     /// Records a known nimber, e.g. when restoring a persisted cache.
     pub fn insert(&self, key: C::Key, nimber: usize) {
         self.cache.publish(key, nimber);
+    }
+}
+
+impl<C: Component> Evaluator<C> {
+    fn publish(&self, component: &C, key: C::Key, nimber: usize) {
+        self.cache.publish(key, nimber);
+        if let Some(invariant) = component.invariant() {
+            self.invariants.insert(invariant);
+        }
     }
 }
 
@@ -242,7 +348,7 @@ impl<C: Component> Search<'_, C> {
             Probe::Busy => Ok(None),
             Probe::Claimed => match self.expand(component, depth) {
                 Ok(nimber) => {
-                    self.eval.cache.publish(key, nimber);
+                    self.eval.publish(component, key, nimber);
                     Ok(Some(nimber))
                 }
                 Err(cancelled) => {
@@ -259,7 +365,7 @@ impl<C: Component> Search<'_, C> {
         }
         self.eval.duplicated.fetch_add(1, Ordering::Relaxed);
         let nimber = self.expand(component, depth)?;
-        self.eval.cache.publish(component.key(), nimber);
+        self.eval.publish(component, component.key(), nimber);
         Ok(nimber)
     }
 
@@ -318,6 +424,12 @@ struct NimberSet {
 }
 
 impl NimberSet {
+    fn contains(&self, nimber: usize) -> bool {
+        self.words
+            .get(nimber / 64)
+            .is_some_and(|word| word >> (nimber % 64) & 1 == 1)
+    }
+
     fn insert(&mut self, nimber: usize) {
         let word = nimber / 64;
         if word >= self.words.len() {

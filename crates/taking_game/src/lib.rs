@@ -43,7 +43,7 @@ pub const MAX_LINES: usize = Lines::BITS as usize;
 pub type Evaluator = impartial::Evaluator<Part>;
 
 /// Iterates over the indices of the set bits of `nodes`, lowest first.
-pub fn nodes_iter(mut nodes: Nodes) -> impl Iterator<Item = usize> {
+pub fn nodes_iter(mut nodes: Nodes) -> impl Iterator<Item = usize> + Clone {
     std::iter::from_fn(move || {
         (nodes != 0).then(|| {
             let node = nodes.trailing_zeros() as usize;

@@ -2,6 +2,7 @@ use std::{
     cmp::Ordering,
     fmt,
     hash::{Hash, Hasher},
+    ops::ControlFlow,
 };
 
 use crate::{
@@ -240,6 +241,26 @@ impl impartial::Component for Part {
 
     fn options(&self) -> Vec<Vec<Self>> {
         canon::options(&self.shape())
+    }
+
+    fn visit_options(&self, visit: &mut dyn FnMut(Vec<Self>) -> ControlFlow<()>) {
+        canon::visit_options(&self.shape(), None, visit);
+    }
+
+    fn invariant(&self) -> Option<u64> {
+        Some(canon::shape_invariant(&self.shape()))
+    }
+
+    fn visit_options_where(
+        &self,
+        wanted: &dyn Fn(u64) -> bool,
+        visit: &mut dyn FnMut(Vec<Self>) -> ControlFlow<()>,
+    ) {
+        canon::visit_options(&self.shape(), Some(wanted), visit);
+    }
+
+    fn weight(&self) -> usize {
+        self.node_count() as usize
     }
 
     fn known_nimber(&self) -> Option<usize> {

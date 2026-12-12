@@ -110,3 +110,30 @@ fn play_matches_parts() {
         assert_eq!(evaluator.nimber(&after.parts()), brute_force(&after));
     }
 }
+
+#[test]
+fn nimber_questions() {
+    // Several questions on one evaluator, so later ones build on what earlier
+    // ones cached, including values a position was shown not to have.
+    for threads in [1, 4] {
+        let evaluator = Evaluator::with_threads(threads);
+        let start = Builder::rect(3, 5).build();
+        let mut positions = vec![
+            start.clone(),
+            Builder::triangle(4).build(),
+            Builder::kayles(9).sum(&Builder::heap(3)).build(),
+            Builder::rect(4, 4).sum(&Builder::kayles(4)).build(),
+        ];
+        positions.extend(start.moves().into_iter().map(|take| start.play(take)));
+        for position in &positions {
+            let expected = brute_force(position);
+            for target in (0..=expected + 1).rev() {
+                assert_eq!(
+                    evaluator.has_nimber(&position.parts(), target),
+                    target == expected,
+                    "{position:?} {target}"
+                );
+            }
+        }
+    }
+}

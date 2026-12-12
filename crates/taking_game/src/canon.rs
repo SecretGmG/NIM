@@ -7,6 +7,8 @@
 //! however many nodes it has. [`label`](crate::label) turns shapes into
 //! canonical [`Part`]s.
 
+use std::ops::ControlFlow;
+
 use crate::{
     Lines, MAX_LINES, Nodes, Part,
     label::{self, canonical, find, union},
@@ -146,7 +148,7 @@ pub(crate) fn weighted_parts(classes: &[Class]) -> Vec<Part> {
     let lines = classes.iter().fold(0, |lines, c| lines | c.lines);
     let alive = crate::first_lines(classes.len());
     let mut parts = Vec::new();
-    Board::new(lines, classes).split(alive, lines, &mut parts);
+    Board::new(lines, classes).split(alive, lines, &mut parts, None);
     simplify(&mut parts);
     parts
 }
@@ -189,6 +191,10 @@ struct Board {
     on: Vec<u128>,
     /// Scratch space for one component.
     component: Vec<Class>,
+    /// The lines of each component found by `split`.
+    components: Vec<Lines>,
+    /// Scratch space for [`invariant`].
+    sums: Box<[u64; MAX_LINES]>,
 }
 
 impl Board {
@@ -203,6 +209,8 @@ impl Board {
             classes,
             on,
             component: Vec::new(),
+            components: Vec::new(),
+            sums: Box::new([0; MAX_LINES]),
         }
     }
 
@@ -210,7 +218,15 @@ impl Board {
     /// `alive`. Lines are reduced first: of the lines in `suspects`, those
     /// left empty or contained in another line are dropped. (Other lines
     /// must be nonempty and not contained in any line.)
-    fn split(&mut self, alive: u128, suspects: Lines, parts: &mut Vec<Part>) {
+    /// Returns `false`, leaving `parts` incomplete, if `filter` rejects a
+    /// component.
+    fn split(
+        &mut self,
+        alive: u128,
+        suspects: Lines,
+        parts: &mut Vec<Part>,
+        filter: Filter,
+    ) -> bool {
         let on = |line: usize| self.on[line] & alive;
         let mut present = self.lines;
         for line in nodes_iter(suspects & present) {
@@ -223,6 +239,7 @@ impl Board {
         }
         let reduced = present != self.lines;
 
+        self.components.clear();
         let mut rest = present;
         while rest != 0 {
             // Grow a component line by line through shared classes.
@@ -238,7 +255,22 @@ impl Board {
                 }
             }
             rest &= !lines;
+            self.components.push(lines);
+        }
 
+        if let Some(wanted) = filter {
+            for &lines in &self.components {
+                let m = lines.count_ones() as usize;
+                let classes = nodes_iter(alive)
+                    .map(|class| (self.classes[class].lines & lines, self.classes[class].count))
+                    .filter(|&(through, _)| through != 0);
+                if m > 1 && !wanted(invariant(m, classes, &mut self.sums)) {
+                    return false;
+                }
+            }
+        }
+
+        for &lines in &self.components {
             // Its classes, with its lines numbered consecutively.
             let m = lines.count_ones() as usize;
             let compact = lines != crate::first_lines(m);
@@ -272,8 +304,55 @@ impl Board {
             }
             parts.push(canonical(m, &self.component));
         }
+        true
     }
 }
+
+/// A hash of a part that does not depend on how its lines are numbered, nor
+/// on whether twins are merged into one class: much cheaper than
+/// [`canonical`], and equal for parts with equal canonical forms. Used to
+/// skip options that cannot be cached yet.
+///
+/// `classes` are the classes' lines (restricted to the part) with their
+/// counts; `sums` is scratch space, which must be zero on the part's lines
+/// and is left that way.
+pub(crate) fn invariant(
+    m: usize,
+    classes: impl Iterator<Item = (Lines, u32)> + Clone,
+    sums: &mut [u64; MAX_LINES],
+) -> u64 {
+    let colour = |lines: Lines| label::mix(u64::from(lines.count_ones()) | 0x5bd1 << 32);
+    for (lines, count) in classes.clone() {
+        let weight = colour(lines).wrapping_mul(u64::from(count));
+        for line in nodes_iter(lines) {
+            sums[line] = sums[line].wrapping_add(weight);
+        }
+    }
+    // Each class contributes linearly in its count, so twins that are not
+    // merged contribute what their merged class would.
+    let mut total = m as u64;
+    for (lines, count) in classes.clone() {
+        let around = nodes_iter(lines).fold(colour(lines), |sum, line| {
+            sum.wrapping_add(label::mix(sums[line]))
+        });
+        total = total.wrapping_add(label::mix(around).wrapping_mul(u64::from(count)));
+    }
+    for (lines, _) in classes {
+        for line in nodes_iter(lines) {
+            sums[line] = 0;
+        }
+    }
+    label::mix(total)
+}
+
+/// The [`invariant`] of a canonical shape.
+pub(crate) fn shape_invariant(shape: &Shape) -> u64 {
+    let classes = shape.classes.iter().map(|c| (c.lines, c.count));
+    invariant(shape.lines, classes, &mut [0; MAX_LINES])
+}
+
+/// Decides which parts are worth canonicalising, by their [`invariant`].
+pub(crate) type Filter<'a> = Option<&'a dyn Fn(u64) -> bool>;
 
 /// Maps every line `i` of `lines` to `index[i]`.
 fn relabel(lines: Lines, index: &[u8; MAX_LINES]) -> Lines {
@@ -290,6 +369,20 @@ fn relabel(lines: Lines, index: &[u8; MAX_LINES]) -> Lines {
 /// to a lexicographically smaller move. That keeps at least the smallest
 /// move of every orbit, so every option still appears.
 pub(crate) fn options(shape: &Shape) -> Vec<Vec<Part>> {
+    let mut options = Vec::new();
+    visit_options(shape, None, &mut |option| {
+        options.push(option);
+        ControlFlow::Continue(())
+    });
+    options
+}
+
+/// Generates the options of `shape` one at a time until `visit` breaks.
+pub(crate) fn visit_options(
+    shape: &Shape,
+    filter: Filter,
+    visit: &mut dyn FnMut(Vec<Part>) -> ControlFlow<()>,
+) {
     let automorphisms = label::automorphisms(shape.lines, &shape.classes);
     let mut orbits: Vec<u8> = (0..shape.lines as u8).collect();
     for gamma in &automorphisms {
@@ -299,7 +392,6 @@ pub(crate) fn options(shape: &Shape) -> Vec<Vec<Part>> {
     }
 
     let mut play = Play::new(shape);
-    let mut options = Vec::new();
     let (mut on, mut counts, mut take, mut image) =
         (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for line in 0..shape.lines {
@@ -311,22 +403,31 @@ pub(crate) fn options(shape: &Shape) -> Vec<Vec<Part>> {
         let symmetries = stabiliser(shape, &automorphisms, line, &on);
         counts.clear();
         counts.extend(on.iter().map(|&c| shape.classes[c].count));
-        // An odometer over how many nodes are taken from each class.
-        take.clear();
-        take.resize(on.len(), 0);
+        // An odometer over how many nodes are taken from each class, counting
+        // down from taking the whole line: large moves are more often the
+        // ones a search is looking for.
+        take.clone_from(&counts);
         image.resize(on.len(), 0);
-        while let Some(digit) = (0..on.len()).find(|&i| take[i] < counts[i]) {
-            take[digit] += 1;
-            take[..digit].fill(0);
+        loop {
             if !symmetries
                 .iter()
                 .any(|perm| maps_lower(perm, &take, &mut image))
+                && play
+                    .take(&on, &take, filter)
+                    .is_some_and(|option| visit(option).is_break())
             {
-                options.push(play.take(&on, &take));
+                return;
+            }
+            let Some(digit) = (0..on.len()).find(|&i| take[i] > 0) else {
+                break;
+            };
+            take[digit] -= 1;
+            take[..digit].copy_from_slice(&counts[..digit]);
+            if take.iter().all(|&t| t == 0) {
+                break;
             }
         }
     }
-    options
 }
 
 /// The automorphisms fixing `line`, as permutations of positions in `on`
@@ -375,8 +476,9 @@ impl Play {
         }
     }
 
-    /// The simplified parts after taking `take[i]` nodes of class `on[i]`.
-    fn take(&mut self, on: &[usize], take: &[u32]) -> Vec<Part> {
+    /// The simplified parts after taking `take[i]` nodes of class `on[i]`,
+    /// or `None` if `filter` rejects one of them.
+    fn take(&mut self, on: &[usize], take: &[u32], filter: Filter) -> Option<Vec<Part>> {
         let classes = &mut self.board.classes;
         let mut emptied = 0u128;
         let mut touched = 0;
@@ -388,19 +490,31 @@ impl Play {
             }
         }
         let mut parts = Vec::new();
-        if emptied == 0 {
+        let m = self.board.on.len();
+        let kept = if emptied == 0 {
             // Same incidences, so still connected and reduced.
-            parts.push(canonical(self.board.on.len(), classes));
+            let wanted = m == 1
+                || filter.is_none_or(|wanted| {
+                    let classes = classes.iter().map(|c| (c.lines, c.count));
+                    wanted(invariant(m, classes, &mut self.board.sums))
+                });
+            if wanted {
+                parts.push(canonical(m, classes));
+            }
+            wanted
         } else {
             // Only lines that lost a class can have become empty or
             // contained in another line.
-            self.board.split(self.all & !emptied, touched, &mut parts);
-        }
+            self.board
+                .split(self.all & !emptied, touched, &mut parts, filter)
+        };
         for (&class, &t) in on.iter().zip(take) {
             self.board.classes[class].count += t;
         }
-        simplify(&mut parts);
-        parts
+        kept.then(|| {
+            simplify(&mut parts);
+            parts
+        })
     }
 }
 

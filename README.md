@@ -42,5 +42,18 @@ entries). A connected part may have at most 128 lines. Parts with a
 line-preserving, fixed-point-free involution that moves every node off its own
 lines are won by the second player by mirroring, so they are recognised as
 nimber zero without search.
+
+The search is lazy. To decide whether a part has nimber t it looks for one
+option with nimber t, and only examines every option of parts that really
+have it; the nimber of a position is found by asking about 0, 1, 2, … in turn,
+and the bots only ever ask about 0. Most positions are settled by an option
+that is already cached, so options are first screened by a cheap hash that
+ignores labels and are only canonicalised if some cached part matches it.
+The cache remembers both nimbers and values a part was shown not to have. The
+smaller parts of sums are evaluated exhaustively. Both searches run on all
+cores: the first option of a position is searched alone and the rest in
+parallel, abandoning them once one settles the question, and positions
+another worker is busy with are postponed instead of repeated.
+
 Correctness is cross-checked against exhaustive subset dynamic programming on
 grids, triangles, complete graphs, Kayles and random hypergraphs.
