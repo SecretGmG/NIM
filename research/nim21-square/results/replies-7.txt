@@ -1,0 +1,23 @@
+7x7 zero: true (102.1s)
+k=1: 240 winning of 1602 labelled replies
+      120  column through a survivor: take 3 of 6 + the survivor
+      120  other row: take 1 under the hole + 3 elsewhere
+k=2: 127 winning of 1507 labelled replies
+       75  column through a survivor: take 2 of 6
+       40  column under the hole: take 3 of 6
+       12  other row: take 1 under the hole + 5 elsewhere
+k=3: 24 winning of 1428 labelled replies
+       24  column through a survivor: take 1 of 6 + the survivor
+k=4: 69 winning of 1357 labelled replies
+       45  column through a survivor: take 4 of 6 + the survivor
+       24  column under the hole: take 1 of 6
+k=5: 87 winning of 1290 labelled replies
+       12  column through a survivor: take 5 of 6 + the survivor
+       75  column under the hole: take 4 of 6
+k=6: 73 winning of 1225 labelled replies
+        1  column through a survivor: take 6 of 6 + the survivor
+       36  column under the hole: take 5 of 6
+       36  other row: take 1 under the hole + 1 elsewhere
+k=7: 7 winning of 1161 labelled replies
+        7  column under the hole: take 6 of 6
+done in 102.2s

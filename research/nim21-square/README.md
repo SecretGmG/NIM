@@ -36,7 +36,7 @@ Here is a way to measure the difficulty of an opening. The second player tries t
 
 The 5×5 square is a second-player win in every column of the table. After a one-cell opening, nine replies suffice against any play, and the first player can prevent an earlier guarantee. Two Rust calculations obtained the same numbers, one of them evaluating all 33,554,432 labelled boards. These are exact finite computations. [Definitions, commands and results](RESEARCH.md)
 
-On **3×3**, at most two replies suffice. On **7×7**, a fresh search independently confirmed that all seven opening sizes leave a winning reply. Its win/loss search finished in 13 minutes 19 seconds and used about 3.2 GiB of memory. The exact reply counts on 7×7 are still unknown here.
+On **3×3**, at most two replies suffice. On **7×7**, a fresh search independently confirmed that all seven opening sizes leave a winning reply. Each opening has only one to three winning replies up to row and column permutation. None of the five 5×5 parity rules can be maintained throughout 7×7. [Reply counts, failed lifts and a candidate lemma](SEVEN.md)
 
 ## Where to start
 
@@ -47,4 +47,4 @@ On **3×3**, at most two replies suffice. On **7×7**, a fresh search independen
 - [Compare a forced strategy with the shortest possible route to a pairing](PAIRING-DISTANCE.md). If both players cooperate and every line must stay live, the minimum is six moves on large odd squares for some openings and seven for the rest.
 - [Reproduce the computations and inspect the failed strategies](RESEARCH.md).
 
-The main programs use stable Rust and have no external crate dependencies. From this directory, run `cargo run --release --bin distance` for the 3×3 and 5×5 tables.
+The main programs use stable Rust and need no external crates. The 7×7 programs in [SEVEN.md](SEVEN.md) use the workspace solver. From this directory, run `cargo run --release --bin distance` for the 3×3 and 5×5 tables.

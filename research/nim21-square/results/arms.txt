@@ -1,0 +1,39 @@
+core 2x2, corner false: rows a = 0..=2, columns b = 0..=2
+  a=0:   P  .  .
+  a=1:   .  P  .
+  a=2:   .  .  .
+core 2x2, corner true: rows a = 0..=2, columns b = 0..=2
+  a=0:   .  .  .
+  a=1:   .  .  .
+  a=2:   .  .  P
+0.0s
+core 4x4, corner false: rows a = 0..=4, columns b = 0..=4
+  a=0:   P  .  .  .  .
+  a=1:   .  .  .  .  .
+  a=2:   .  .  .  .  .
+  a=3:   .  .  .  P  .
+  a=4:   .  .  .  .  .
+core 4x4, corner true: rows a = 0..=4, columns b = 0..=4
+  a=0:   .  .  .  .  .
+  a=1:   .  .  .  .  .
+  a=2:   .  .  P  .  .
+  a=3:   .  .  .  .  .
+  a=4:   .  .  .  .  P
+0.0s
+core 6x6, corner false: rows a = 0..=6, columns b = 0..=6
+  a=0:   P  .  .  .  .  .  .
+  a=1:   .  P  .  .  .  .  .
+  a=2:   .  .  P  .  .  .  .
+  a=3:   .  .  .  .  .  P  .
+  a=4:   .  .  .  .  .  .  .
+  a=5:   .  .  .  P  .  .  .
+  a=6:   .  .  .  .  .  .  .
+core 6x6, corner true: rows a = 0..=6, columns b = 0..=6
+  a=0:   .  .  .  .  .  .  .
+  a=1:   .  .  .  .  .  .  .
+  a=2:   .  .  .  .  .  .  .
+  a=3:   .  .  .  .  .  .  .
+  a=4:   .  .  .  .  P  .  .
+  a=5:   .  .  .  .  .  .  .
+  a=6:   .  .  .  .  .  .  P
+92.6s

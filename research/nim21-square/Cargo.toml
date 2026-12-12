@@ -3,3 +3,8 @@ name = "nim21-square"
 version = "0.1.0"
 edition = "2024"
 publish = false
+
+[dependencies]
+rayon.workspace = true
+rustc-hash.workspace = true
+taking_game.workspace = true

@@ -3386,6 +3386,11 @@ dependencies = [
 [[package]]
 name = "nim21-square"
 version = "0.1.0"
+dependencies = [
+ "rayon",
+ "rustc-hash 2.1.4",
+ "taking_game",
+]
 
 [[package]]
 name = "nim_light"

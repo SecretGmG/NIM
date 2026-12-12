@@ -1,0 +1,27 @@
+full 3x3 scores (bit j = score j+1 odd): 00000
+score 1: sustainable on 3x3: true (0.0s; 6 good boards, 14 attacks, 6 scored; shallowest unanswerable attack at ply -)
+score 2: sustainable on 3x3: true (0.0s; 6 good boards, 14 attacks, 6 scored; shallowest unanswerable attack at ply -)
+score 3: sustainable on 3x3: true (0.0s; 6 good boards, 14 attacks, 6 scored; shallowest unanswerable attack at ply -)
+score 4: sustainable on 3x3: true (0.0s; 6 good boards, 14 attacks, 6 scored; shallowest unanswerable attack at ply -)
+score 5: sustainable on 3x3: true (0.0s; 6 good boards, 14 attacks, 6 scored; shallowest unanswerable attack at ply -)
+full 5x5 scores (bit j = score j+1 odd): 00000
+score 1: sustainable on 5x5: true (0.1s; 226 good boards, 2002 attacks, 242 scored; shallowest unanswerable attack at ply 5)
+score 2: sustainable on 5x5: true (0.0s; 226 good boards, 1958 attacks, 251 scored; shallowest unanswerable attack at ply 5)
+score 3: sustainable on 5x5: true (0.0s; 226 good boards, 1937 attacks, 254 scored; shallowest unanswerable attack at ply 5)
+score 4: sustainable on 5x5: true (0.0s; 230 good boards, 1947 attacks, 258 scored; shallowest unanswerable attack at ply 5)
+score 5: sustainable on 5x5: true (0.0s; 240 good boards, 2103 attacks, 258 scored; shallowest unanswerable attack at ply 5)
+full 7x7 scores (bit j = score j+1 odd): 00000
+k=1: 1 winning reply classes; zero under scores 1..5: [0, 0, 1, 1, 1]
+k=2: 3 winning reply classes; zero under scores 1..5: [1, 2, 3, 2, 2]
+k=3: 1 winning reply classes; zero under scores 1..5: [0, 0, 1, 1, 1]
+k=4: 2 winning reply classes; zero under scores 1..5: [1, 1, 2, 2, 2]
+k=5: 2 winning reply classes; zero under scores 1..5: [2, 2, 2, 2, 2]
+k=6: 3 winning reply classes; zero under scores 1..5: [2, 3, 3, 2, 2]
+k=7: 1 winning reply classes; zero under scores 1..5: [1, 1, 1, 1, 1]
+full 7x7 scores (bit j = score j+1 odd): 00000
+score 1: sustainable on 7x7: false (723.9s; 235593 good boards, 1517485 attacks, 454597 scored; shallowest unanswerable attack at ply 1)
+score 2: sustainable on 7x7: false (23.8s; 138615 good boards, 596526 attacks, 461228 scored; shallowest unanswerable attack at ply 1)
+score 3: sustainable on 7x7: false (21.8s; 149963 good boards, 680880 attacks, 466688 scored; shallowest unanswerable attack at ply 1)
+score 4: sustainable on 7x7: false (25.0s; 162482 good boards, 738240 attacks, 472752 scored; shallowest unanswerable attack at ply 1)
+score 5: sustainable on 7x7: false (1.8s; 16534 good boards, 72694 attacks, 472763 scored; shallowest unanswerable attack at ply 1)
+1553436 KB 796.84 s
