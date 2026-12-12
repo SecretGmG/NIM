@@ -58,10 +58,10 @@ impl Position {
         canon::moves(self.nodes(), &self.lines)
     }
 
-    /// The canonical independent parts of this position, with equal pairs
+    /// The independent parts of this position in normal form, with equal pairs
     /// cancelled. Its nimber is the XOR of the parts' nimbers.
     pub fn parts(&self) -> Vec<Part> {
-        canon::parts(&self.lines)
+        canon::parts(&self.lines, true)
     }
 }
 

@@ -529,7 +529,7 @@ pub(crate) fn mix(mut x: u64) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Builder, Nodes, Position, nodes_iter};
+    use crate::{Builder, Nodes, Position, canon, nodes_iter};
 
     /// A small random number generator for tests.
     fn xorshift(seed: u64) -> impl FnMut() -> u64 {
@@ -558,7 +558,8 @@ mod tests {
         Position::new(lines)
     }
 
-    /// Isomorphic positions get equal parts, whatever their labels.
+    /// Isomorphic positions get equal parts, whatever their labels. (Grids
+    /// are only sorted, so this holds for the general form.)
     #[test]
     fn canonical_forms_are_canonical() {
         let mut random = xorshift(0x9e37_79b9_7f4a_7c15);
@@ -574,9 +575,10 @@ mod tests {
                     .filter(|_| random().is_multiple_of(4))
                     .fold(0 as Nodes, |m, i| m | 1 << i);
                 let position = base.play(drop & base.nodes());
-                let parts = position.parts();
+                let parts = canon::parts(position.lines(), false);
                 for _ in 0..5 {
-                    assert_eq!(relabelled(&position, &mut random).parts(), parts);
+                    let relabelled = relabelled(&position, &mut random);
+                    assert_eq!(canon::parts(relabelled.lines(), false), parts);
                 }
             }
         }

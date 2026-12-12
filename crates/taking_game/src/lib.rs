@@ -7,17 +7,21 @@
 //! drawings are all taking games.
 //!
 //! * [`Position`] is a labelled position, as a user interface sees it.
-//! * [`Part`] is a canonical, connected component of a position, with twin
-//!   nodes (nodes on exactly the same lines) stored as counted classes. It
-//!   implements [`impartial::Component`], so an [`impartial::Evaluator`]
-//!   computes nimbers of positions through [`Position::parts`], or of games
-//!   given directly by twin classes through [`weighted_parts`].
+//! * [`Part`] is a connected component of a position in normal form. In
+//!   general it is canonical, with twin nodes (nodes on exactly the same
+//!   lines) stored as counted classes; parts whose lines fall into rows and
+//!   columns, as in rectangles and mazes, are bit matrices instead, which are
+//!   much faster to play on. It implements [`impartial::Component`], so an
+//!   [`impartial::Evaluator`] computes nimbers of positions through
+//!   [`Position::parts`], or of games given directly by twin classes through
+//!   [`weighted_parts`].
 //! * [`analysis`] ranks the moves of a position for bots and hints.
 //! * [`Builder`] constructs well-known families of games.
 
 pub mod analysis;
 mod builder;
 mod canon;
+mod grid;
 mod label;
 mod part;
 mod position;

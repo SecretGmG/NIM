@@ -43,6 +43,16 @@ line-preserving, fixed-point-free involution that moves every node off its own
 lines are won by the second player by mirroring, so they are recognised as
 nimber zero without search.
 
+Parts whose lines fall into rows and columns (every node on at most one of
+each, as in rectangles, mazes and everything reached from them) take a faster
+path. Up to 8×8 such a part is a 0/1 matrix in one `u64`, so moves and
+splitting are bit operations, and its key is the matrix with rows and columns
+sorted by their bits until nothing changes, from both orientations. That is
+not canonical (the same game can end up in a few forms, costing some cache
+hits), but it is far cheaper than exact labelling, and rectangles solve 3–6×
+faster than they would through the general path. Moves stay in this form;
+other games never use it.
+
 The search is lazy. To decide whether a part has nimber t it looks for one
 option with nimber t, and only examines every option of parts that really
 have it; the nimber of a position is found by asking about 0, 1, 2, … in turn,
@@ -56,4 +66,6 @@ parallel, abandoning them once one settles the question, and positions
 another worker is busy with are postponed instead of repeated.
 
 Correctness is cross-checked against exhaustive subset dynamic programming on
-grids, triangles, complete graphs, Kayles and random hypergraphs.
+grids, sparse grids and mazes, triangles, complete graphs, Kayles and random
+hypergraphs, and every position of a 4×4 grid is checked to get the same
+nimber through both paths.

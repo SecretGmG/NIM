@@ -101,6 +101,54 @@ fn random_hypergraphs() {
 }
 
 #[test]
+fn sparse_grids_and_mazes() {
+    // Up to 20 cells of an 8×8 board, with rows and columns cut into
+    // corridors by random walls: grids at the edge of the bit-matrix size,
+    // and the shapes mazes compile to.
+    let evaluators = evaluators();
+    let mut state = 0x2545_f491_4f6c_dd1du64;
+    let mut random = move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    for round in 0..600 {
+        let mut cells = 0u64;
+        while cells.count_ones() < 10 + random() as u32 % 11 {
+            cells |= 1 << (random() % 64);
+        }
+        // Walls after a cell, separately for rows and columns.
+        let walls = if round % 2 == 0 {
+            0
+        } else {
+            random() & random()
+        };
+        let mut lines: Vec<Nodes> = Vec::new();
+        for (wall, step) in [(walls, 1), (walls.rotate_left(17), 8)] {
+            for start in 0..8 {
+                let mut line: Nodes = 0;
+                for i in 0..8 {
+                    let cell = if step == 1 {
+                        8 * start + i
+                    } else {
+                        start + 8 * i
+                    };
+                    if cells >> cell & 1 == 1 {
+                        line |= 1 << cell;
+                    }
+                    if wall >> cell & 1 == 1 || i == 7 {
+                        lines.push(line);
+                        line = 0;
+                    }
+                }
+            }
+        }
+        check(&evaluators, &Position::new(lines));
+    }
+}
+
+#[test]
 fn play_matches_parts() {
     // Playing a move and re-canonicalising agrees with the part options.
     let evaluator = Evaluator::with_threads(2);

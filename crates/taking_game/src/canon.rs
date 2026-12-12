@@ -11,6 +11,7 @@ use std::ops::ControlFlow;
 
 use crate::{
     Lines, MAX_LINES, Nodes, Part,
+    grid::Grid,
     label::{self, canonical, find, union},
     nodes_iter,
 };
@@ -77,9 +78,9 @@ fn line_moves(line: Nodes, classes: &[Nodes], takes: &mut Vec<Nodes>) {
     }
 }
 
-/// The canonical parts of reduced, labelled `lines`, simplified by
-/// [`simplify`].
-pub(crate) fn parts(lines: &[Nodes]) -> Vec<Part> {
+/// The parts of reduced, labelled `lines`, simplified by [`simplify`]. With
+/// `grids`, parts whose lines fall into rows and columns become [`Grid`]s.
+pub(crate) fn parts(lines: &[Nodes], grids: bool) -> Vec<Part> {
     let mut parts = Vec::new();
     for component in labelled_components(lines.to_vec()) {
         assert!(
@@ -99,7 +100,13 @@ pub(crate) fn parts(lines: &[Nodes]) -> Vec<Part> {
             })
             .collect();
         merge_twins(&mut classes);
-        parts.push(canonical(component.len(), &classes));
+        let grid = grids
+            .then(|| Grid::from_classes(component.len(), &classes))
+            .flatten();
+        parts.push(match grid {
+            Some(grid) => Part::from_grid(grid),
+            None => canonical(component.len(), &classes),
+        });
     }
     simplify(&mut parts);
     parts
@@ -157,11 +164,9 @@ pub(crate) fn weighted_parts(classes: &[Class]) -> Vec<Part> {
 pub(crate) fn simplify(parts: &mut Vec<Part>) {
     let mut heap = 0;
     parts.retain(|part| {
-        let is_heap = part.line_count() == 1;
-        if is_heap {
-            heap ^= part.node_count() as u32;
-        }
-        !is_heap
+        let size = part.heap_size();
+        heap ^= size.unwrap_or(0);
+        size.is_none()
     });
     if heap != 0 {
         parts.push(Part::heap(heap));
@@ -362,22 +367,14 @@ fn relabel(lines: Lines, index: &[u8; MAX_LINES]) -> Lines {
 // ---------------------------------------------------------------------------
 // Options
 
-/// The options of a canonical part, each a sum of simplified parts.
+/// Generates the options of a canonical part one at a time until `visit`
+/// breaks, each a sum of simplified parts, skipping options with a part
+/// that `filter` rejects.
 ///
 /// Moves are taken up to symmetry: only on one line of each orbit of the
 /// automorphisms, and only moves that no automorphism fixing their line maps
 /// to a lexicographically smaller move. That keeps at least the smallest
 /// move of every orbit, so every option still appears.
-pub(crate) fn options(shape: &Shape) -> Vec<Vec<Part>> {
-    let mut options = Vec::new();
-    visit_options(shape, None, &mut |option| {
-        options.push(option);
-        ControlFlow::Continue(())
-    });
-    options
-}
-
-/// Generates the options of `shape` one at a time until `visit` breaks.
 pub(crate) fn visit_options(
     shape: &Shape,
     filter: Filter,
@@ -547,22 +544,22 @@ mod tests {
     #[test]
     fn relabelled_paths_agree() {
         // The path a-b-c in two labellings.
-        let first = parts(&[0b011, 0b110]);
-        let second = parts(&[0b101, 0b110]);
+        let first = parts(&[0b011, 0b110], false);
+        let second = parts(&[0b101, 0b110], false);
         assert_eq!(first, second);
     }
 
     #[test]
     fn heaps_merge() {
         // Heaps of 3 and 5 nodes act as one heap of 3 XOR 5 = 6.
-        assert_eq!(parts(&[0b111, 0b11111000]), vec![Part::heap(6)]);
-        assert_eq!(parts(&[0b111, 0b111000]), vec![]);
+        assert_eq!(parts(&[0b111, 0b11111000], false), vec![Part::heap(6)]);
+        assert_eq!(parts(&[0b111, 0b111000], false), vec![]);
     }
 
     #[test]
     fn twins_are_counted() {
         // A cross: two lines through one shared node, arms of 2 and 3 nodes.
-        let labelled = parts(&[0b000111, 0b111100]);
+        let labelled = parts(&[0b000111, 0b111100], false);
         let weighted = weighted_parts(&[
             Class {
                 lines: 0b01,

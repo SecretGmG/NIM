@@ -8,23 +8,37 @@ use std::{
 use crate::{
     Lines, Nodes,
     canon::{self, Class, Shape},
+    grid::Grid,
     symmetry,
 };
 
-/// A connected taking game in canonical form, used as an evaluator cache key.
+/// A connected taking game in normal form, used as an evaluator cache key.
 ///
-/// Nodes on exactly the same lines ("twins") are interchangeable, so a part is
-/// stored as its classes of twins: the lines through each class and its size.
-/// The words are a header (line count, class count, size width) followed by
-/// one bit field per class, ordered canonically. Parts of up to three words,
-/// which is most of them, are stored inline without a heap allocation.
+/// Most parts are encoded in canonical form. Nodes on exactly the same lines
+/// ("twins") are interchangeable, so such a part is stored as its classes of
+/// twins: the lines through each class and its size. The words are a header
+/// (line count, class count, size width) followed by one bit field per class,
+/// ordered canonically. Parts of up to three words, which is most of them,
+/// are stored inline without a heap allocation.
+///
+/// Parts whose lines fall into rows and columns, as in rectangles and mazes,
+/// are stored as bit matrices instead (see [`grid`](crate::grid)), which is
+/// much faster to play on.
 #[derive(Clone)]
 pub struct Part(Repr);
 
 #[derive(Clone)]
 enum Repr {
     Inline([u64; INLINE]),
-    Heap(Box<[u64]>),
+    Boxed(Box<[u64]>),
+    Grid(Grid),
+}
+
+/// What parts are compared and hashed by.
+#[derive(PartialEq, Eq, Hash, PartialOrd, Ord)]
+enum Form<'a> {
+    Encoded(&'a [u64]),
+    Grid(Grid),
 }
 
 const INLINE: usize = 3;
@@ -45,21 +59,35 @@ impl Part {
             inline[..words.len()].copy_from_slice(words);
             Self(Repr::Inline(inline))
         } else {
-            Self(Repr::Heap(words.into()))
+            Self(Repr::Boxed(words.into()))
         }
     }
 
-    /// The packed canonical form.
-    pub fn words(&self) -> &[u64] {
+    pub(crate) fn from_grid(grid: Grid) -> Self {
+        Self(Repr::Grid(grid))
+    }
+
+    pub(crate) fn as_grid(&self) -> Option<Grid> {
+        match self.0 {
+            Repr::Grid(grid) => Some(grid),
+            _ => None,
+        }
+    }
+
+    fn form(&self) -> Form<'_> {
         match &self.0 {
-            Repr::Inline(words) => &words[..word_count(words[0])],
-            Repr::Heap(words) => words,
+            Repr::Inline(words) => Form::Encoded(&words[..word_count(words[0])]),
+            Repr::Boxed(words) => Form::Encoded(words),
+            Repr::Grid(grid) => Form::Grid(*grid),
         }
     }
 
     /// The 128-bit fingerprint the evaluator caches this part under.
     pub fn fingerprint(&self) -> Fingerprint {
-        let words = self.words();
+        let words = match self.form() {
+            Form::Encoded(words) => words,
+            Form::Grid(grid) => return grid.fingerprint(),
+        };
         let length = words.len() as u64;
         let (mut a, mut b) = (
             0x243f_6a88_85a3_08d3 ^ length,
@@ -76,38 +104,58 @@ impl Part {
 
     /// The number of lines.
     pub fn line_count(&self) -> usize {
-        fields(self.words()[0]).0
+        match self.form() {
+            Form::Encoded(words) => fields(words[0]).0,
+            Form::Grid(grid) => grid.shape().lines,
+        }
     }
 
     /// The number of twin classes.
     pub fn class_count(&self) -> usize {
-        fields(self.words()[0]).1
+        match self.form() {
+            Form::Encoded(words) => fields(words[0]).1,
+            Form::Grid(grid) => grid.shape().classes.len(),
+        }
     }
 
     /// The number of nodes.
     pub fn node_count(&self) -> u64 {
-        self.classes().map(|(_, count)| u64::from(count)).sum()
+        match self.form() {
+            Form::Encoded(words) => encoded_classes(words)
+                .map(|(_, count)| u64::from(count))
+                .sum(),
+            Form::Grid(grid) => grid.node_count(),
+        }
+    }
+
+    /// The size of the heap, if this part is a single line.
+    pub(crate) fn heap_size(&self) -> Option<u32> {
+        match self.form() {
+            Form::Encoded(words) if fields(words[0]).0 == 1 => {
+                Some(encoded_classes(words).map(|(_, count)| count).sum())
+            }
+            _ => None,
+        }
     }
 
     /// The twin classes: the lines through each class and its size.
-    pub fn classes(&self) -> impl Iterator<Item = (Lines, u32)> + '_ {
-        let words = self.words();
-        let (m, k, width) = fields(words[0]);
-        (0..k).map(move |i| {
-            let at = HEADER + i * (m + width);
-            let lines = read(words, at, m);
-            let count = read(words, at + m, width) as u32 + 1;
-            (lines, count)
-        })
+    pub fn classes(&self) -> Vec<(Lines, u32)> {
+        self.shape()
+            .classes
+            .iter()
+            .map(|c| (c.lines, c.count))
+            .collect()
     }
 
     pub(crate) fn shape(&self) -> Shape {
-        Shape {
-            lines: self.line_count(),
-            classes: self
-                .classes()
-                .map(|(lines, count)| Class { lines, count })
-                .collect(),
+        match self.form() {
+            Form::Encoded(words) => Shape {
+                lines: fields(words[0]).0,
+                classes: encoded_classes(words)
+                    .map(|(lines, count)| Class { lines, count })
+                    .collect(),
+            },
+            Form::Grid(grid) => grid.shape(),
         }
     }
 
@@ -137,8 +185,19 @@ impl Part {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Fingerprint(pub [u64; 2]);
 
+/// The classes of an encoded part.
+fn encoded_classes(words: &[u64]) -> impl Iterator<Item = (Lines, u32)> + '_ {
+    let (m, k, width) = fields(words[0]);
+    (0..k).map(move |i| {
+        let at = HEADER + i * (m + width);
+        let lines = read(words, at, m);
+        let count = read(words, at + m, width) as u32 + 1;
+        (lines, count)
+    })
+}
+
 /// SplitMix64 finaliser, a bijection.
-fn mix(mut x: u64) -> u64 {
+pub(crate) fn mix(mut x: u64) -> u64 {
     x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
     x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
     x ^ (x >> 31)
@@ -208,7 +267,7 @@ fn low_bits(bits: usize) -> u64 {
 
 impl PartialEq for Part {
     fn eq(&self, other: &Self) -> bool {
-        self.words() == other.words()
+        self.form() == other.form()
     }
 }
 
@@ -216,7 +275,7 @@ impl Eq for Part {}
 
 impl Hash for Part {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        self.words().hash(state);
+        self.form().hash(state);
     }
 }
 
@@ -228,7 +287,7 @@ impl PartialOrd for Part {
 
 impl Ord for Part {
     fn cmp(&self, other: &Self) -> Ordering {
-        self.words().cmp(other.words())
+        self.form().cmp(&other.form())
     }
 }
 
@@ -240,15 +299,26 @@ impl impartial::Component for Part {
     }
 
     fn options(&self) -> Vec<Vec<Self>> {
-        canon::options(&self.shape())
+        let mut options = Vec::new();
+        self.visit_options(&mut |option| {
+            options.push(option);
+            ControlFlow::Continue(())
+        });
+        options
     }
 
     fn visit_options(&self, visit: &mut dyn FnMut(Vec<Self>) -> ControlFlow<()>) {
-        canon::visit_options(&self.shape(), None, visit);
+        match self.as_grid() {
+            Some(grid) => grid.visit_options(None, visit),
+            None => canon::visit_options(&self.shape(), None, visit),
+        }
     }
 
     fn invariant(&self) -> Option<u64> {
-        Some(canon::shape_invariant(&self.shape()))
+        Some(match self.as_grid() {
+            Some(grid) => grid.invariant(),
+            None => canon::shape_invariant(&self.shape()),
+        })
     }
 
     fn visit_options_where(
@@ -256,7 +326,10 @@ impl impartial::Component for Part {
         wanted: &dyn Fn(u64) -> bool,
         visit: &mut dyn FnMut(Vec<Self>) -> ControlFlow<()>,
     ) {
-        canon::visit_options(&self.shape(), Some(wanted), visit);
+        match self.as_grid() {
+            Some(grid) => grid.visit_options(Some(wanted), visit),
+            None => canon::visit_options(&self.shape(), Some(wanted), visit),
+        }
     }
 
     fn weight(&self) -> usize {
@@ -265,7 +338,7 @@ impl impartial::Component for Part {
 
     fn known_nimber(&self) -> Option<usize> {
         // A single line is a Nim heap.
-        (self.line_count() == 1).then(|| self.node_count() as usize)
+        self.heap_size().map(|size| size as usize)
     }
 
     fn is_zero_by_symmetry(&self) -> bool {
@@ -276,7 +349,7 @@ impl impartial::Component for Part {
 impl fmt::Debug for Part {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         // One row per line, one column per class, with the class size below.
-        let classes: Vec<_> = self.classes().collect();
+        let classes = self.classes();
         let mut list = f.debug_list();
         for line in 0..self.line_count() {
             let row: String = classes
@@ -315,11 +388,11 @@ mod tests {
                     .collect();
                 let part = part(m, &classes);
                 assert_eq!(part.line_count(), m);
-                assert_eq!(part.classes().collect::<Vec<_>>(), classes);
-                assert_eq!(
-                    matches!(part.0, Repr::Inline(_)),
-                    part.words().len() <= INLINE
-                );
+                assert_eq!(part.classes(), classes);
+                let Form::Encoded(words) = part.form() else {
+                    unreachable!()
+                };
+                assert_eq!(matches!(part.0, Repr::Inline(_)), words.len() <= INLINE);
             }
         }
     }
@@ -341,6 +414,6 @@ mod tests {
         assert_eq!(heap.line_count(), 1);
         assert_eq!(heap.node_count(), 5);
         assert_eq!(heap.lines(), vec![0b11111]);
-        assert_eq!(heap.words().len(), 1);
+        assert!(matches!(heap.form(), Form::Encoded(words) if words.len() == 1));
     }
 }
