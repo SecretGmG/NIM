@@ -42,6 +42,18 @@ The corner column suggests a statement that could support induction. **On an odd
 
 This differs from [CROSS.md](CROSS.md), where the arms run into fresh columns and rows outside the core.
 
+## Boards with all holes in two lines
+
+Every winning reply in the table above leaves holes in at most two lines. So it is natural to look for a regular pattern in that family. A perpendicular board removes `a` cells of one row and `b` cells of one column, away from their crossing, and also the crossing when x = 1. A parallel board removes `p` columns from two rows together and `q` and `s` further cells from each row alone. The losing boards are
+
+| Side | Perpendicular, x = 0 | Perpendicular, x = 1 | Parallel (p, q, s) |
+|---|---|---|---|
+| 3 | (0,0) | (1,1), (2,2) | (0,0,0), (1,0,1) |
+| 5 | (0,0), (2,2) | (1,1), (4,4) | (0,0,0), (1,0,1), (3,0,2) |
+| 7 | (0,0), (2,2) | (1,3), (4,4), (5,5), (6,6) | (0,0,0), (1,0,3), (1,1,5) |
+
+The full square and the cross (n−1, n−1, 1) are losing at all three sizes. The candidate lemma (2, 2, 0) holds at 5 and 7 only. At 3 the crossing is isolated from a full 2×2 block, so taking it wins. [Output](results/twoline.txt)
+
 ## Commands
 
 From this directory:
@@ -51,6 +63,7 @@ cargo run --release --bin replies -- 7
 cargo run --release --bin sustain -- 7 first
 cargo run --release --bin sustain -- 7 1 2 3 4 5
 cargo run --release --bin arms -- 6
+cargo run --release --bin twoline -- 7
 ```
 
 `sustain` reads the five scores from [results/polynomial.txt](results/polynomial.txt). `arms` prints exact nimbers instead of outcomes when `EXACT=1` is set.

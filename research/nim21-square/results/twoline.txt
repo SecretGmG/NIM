@@ -1,0 +1,16 @@
+3x3 perpendicular (a, b, x) that are P:
+  x=0: (0,0)
+  x=1: (1,1) (2,2)
+3x3 parallel (p common, q, s private) that are P:
+  (0,0,0) (1,0,1)
+5x5 perpendicular (a, b, x) that are P:
+  x=0: (0,0) (2,2)
+  x=1: (1,1) (4,4)
+5x5 parallel (p common, q, s private) that are P:
+  (0,0,0) (1,0,1) (3,0,2)
+7x7 perpendicular (a, b, x) that are P:
+  x=0: (0,0) (2,2)
+  x=1: (1,3) (4,4) (5,5) (6,6)
+7x7 parallel (p common, q, s private) that are P:
+  (0,0,0) (1,0,3) (1,1,5)
+876100 KB 103.51 s

@@ -38,6 +38,10 @@ The 5×5 square is a second-player win in every column of the table. After a one
 
 On **3×3**, at most two replies suffice. On **7×7**, a fresh search independently confirmed that all seven opening sizes leave a winning reply. Each opening has only one to three winning replies up to row and column permutation. None of the five 5×5 parity rules can be maintained throughout 7×7. [Reply counts, failed lifts and a candidate lemma](SEVEN.md)
 
+## Machine-checked proofs
+
+A Lean project proves the pairing principle, every even square and the 3×3 square, and reduces every odd square to its openings of at most n−2 cells. [Lean proofs](lean/README.md)
+
 ## Where to start
 
 - [See a periodic family on odd square supports](CROSS.md). Adding equally long arms to a 3×3 core can produce either outcome, even though every board in the family is connected and has an odd number of cells.
