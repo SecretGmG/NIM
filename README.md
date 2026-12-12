@@ -10,7 +10,7 @@ mazes and arbitrary drawings are all taking games.
 | Crate | What it is |
 | --- | --- |
 | [`crates/impartial`](crates/impartial) | Generic parallel Sprague–Grundy evaluator for *any* impartial game: implement `Component` (options, optional known nimbers and zero certificates) and get memoised, multi-threaded, cancellable nimber computation. Kayles is the bundled example. |
-| [`crates/taking_game`](crates/taking_game) | Taking games on hypergraphs (up to 128 nodes): labelled `Position`s, canonical `Part`s, twin-class move reduction, mirror-symmetry certificates, move analysis for bots and hints, and a `Builder` for grids, cuboids, triangles, Kayles, complete graphs and sums. |
+| [`crates/taking_game`](crates/taking_game) | Taking games on hypergraphs (up to 128 nodes): labelled `Position`s, `Part`s in normal form (canonical in general, bit matrices for rectangles and mazes), twin-class move reduction, mirror-symmetry certificates, move analysis for bots and hints, and a `Builder` for grids, cuboids, triangles, Kayles, complete graphs and sums. |
 | [`crates/nim_studio`](crates/nim_studio) | Bevy desktop app: draw games, play them against a person or the bot, and analyse positions interactively. |
 | [`crates/nim_light`](crates/nim_light) | Terminal maze version: walls split corridors, with an editor, CPU opponent and persistent solver cache. |
 | [`research/nim21-square`](research/nim21-square) | Proofs and dependency-free verification programs about Nim21 on squares and three-row rectangles. |

@@ -1,5 +1,6 @@
-//! Diagnostic: how many distinct canonical forms random relabellings of the
-//! same position produce (1 is perfect).
+//! Diagnostic: how many distinct forms random relabellings of the same
+//! position produce. General parts are canonical (always 1); grids are only
+//! sorted, so a few forms per position are expected there.
 use taking_game::{Builder, Nodes, Position, nodes_iter};
 
 fn main() {
@@ -10,21 +11,37 @@ fn main() {
         state ^= state << 17;
         state
     };
-    let base = Builder::rect(5, 6).build();
+    for (name, base) in [
+        ("rect 5x6 (grids)", Builder::rect(5, 6).build()),
+        ("triangle 7 (general)", Builder::triangle(7).build()),
+    ] {
+        let (total, trials) = forms(&base, &mut random);
+        println!(
+            "{name}: {:.2} forms per position over {trials} positions",
+            total as f64 / trials as f64
+        );
+    }
+}
+
+/// Total distinct forms over random connected subpositions of `base`, and
+/// the number of subpositions tried.
+fn forms(base: &Position, random: &mut impl FnMut() -> u64) -> (usize, usize) {
+    let nodes: Vec<usize> = nodes_iter(base.nodes()).collect();
     let (mut total, mut trials) = (0, 0);
     for _ in 0..200 {
         // A random subposition: drop some nodes.
-        let drop: Nodes = (0..30)
-            .filter(|_| random() % 4 == 0)
-            .fold(0, |m, i| m | 1 << i);
+        let drop: Nodes = nodes
+            .iter()
+            .filter(|_| random().is_multiple_of(4))
+            .fold(0, |m, &i| m | 1 << i);
         let position = base.play(drop);
         if position.parts().len() != 1 {
             continue;
         }
         let mut forms = std::collections::HashSet::new();
         for _ in 0..30 {
-            let mut perm: Vec<usize> = (0..30).collect();
-            for i in (1..30).rev() {
+            let mut perm: Vec<usize> = (0..128).collect();
+            for i in (1..128).rev() {
                 perm.swap(i, random() as usize % (i + 1));
             }
             let mut lines: Vec<Nodes> = position
@@ -40,8 +57,5 @@ fn main() {
         total += forms.len();
         trials += 1;
     }
-    println!(
-        "{:.2} forms per position over {trials} positions",
-        total as f64 / trials as f64
-    );
+    (total, trials)
 }

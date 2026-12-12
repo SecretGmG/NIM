@@ -11,8 +11,8 @@ A maze is a taking game on a hypergraph, so solving is left to the shared
 engine crates: the maze is compiled into a `taking_game::Position` whose nodes
 are the live cells and whose lines are the corridors, and nimbers come from a
 `taking_game::Evaluator` (the parallel, cached Sprague-Grundy search of the
-`impartial` crate, with canonical forms and mirror-symmetry shortcuts handled
-by the engine). The solver supports up to 128 live cells; larger mazes can be
+`impartial` crate, with normal forms, the fast grid path for rows and columns,
+and mirror-symmetry shortcuts handled by the engine). The solver supports up to 128 live cells; larger mazes can be
 edited and played, but the CPU then plays random moves.
 
 ## Features
@@ -64,5 +64,5 @@ second and the elapsed time. Cancelling keeps every finished cache entry.
 
 `nim_light.cache` is little endian: the magic `NIMCACH4`, the entry count as a
 `u64`, then for each entry the 128-bit `taking_game::Fingerprint` of its
-canonical part as two `u64`s and its nimber as a `u32`. Loading reads the whole
+part as two `u64`s and its nimber as a `u32`. Loading reads the whole
 file before inserting anything, so a corrupt file leaves the cache untouched.
