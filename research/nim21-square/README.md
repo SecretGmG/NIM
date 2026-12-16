@@ -6,6 +6,8 @@ On a full square grid, two players take turns removing any nonempty selection of
 
 **What would a 9×9 counterexample require?** If the first player wins by taking five, six or seven cells, their strategy must be able to leave at least ten inequivalent losing shapes after their second move. The argument also gives a new way to settle 7×7 by checking two winning positions. [Opening tests and the 9×9 bounds](ESCAPE.md)
 
+**How does this scale?** On 101×101, a winning opening of 51 cells would require at least 48 different shapes after three moves. Any winning opening removing between 2 and n−1 cells must also handle holes requiring three lines to cover. [General bounds and Lean proof](THREE-LINES.md)
+
 ## Try this on 5×5
 
 Take three cells in one row. The only winning reply clears a different row. Now take the two survivors in your opening row. Your opponent faces a full 3×5 and must take two cells from one row to keep the win. In two replies you have forced a position with row lengths **5, 5, 3**. It has thirteen cells and no pairing. [Worked endgame and playable strategy](PATTERNS.md)
@@ -51,6 +53,7 @@ A Lean project proves the pairing principle, every even square, 3×3 and 5×5. I
 - [Read the odd-square theorem](PROOF.md). The proof uses empty rows, empty columns and the untouched rectangle in the middle.
 - [See exactly when two damaged rows make a losing position](TWO-ROWS.md). This gives a positive strategy for an infinite family, including every two-row board.
 - [Compare a forced strategy with the shortest possible route to a pairing](PAIRING-DISTANCE.md). If both players cooperate and every line must stay live, the minimum is six moves on large odd squares for some openings and seven for the rest.
+- [Save and resume the 7×9 search](EDGE.md). Checkpoint costs, interruption behaviour and recovery limits.
 - [Reproduce the computations and inspect the failed strategies](RESEARCH.md).
 
 The main programs use stable Rust and need no external crates. The 7×7 programs in [SEVEN.md](SEVEN.md) use the workspace solver. From this directory, run `cargo run --release --bin distance` for the 3×3 and 5×5 tables.

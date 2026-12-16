@@ -130,3 +130,38 @@ fn nine_bounds() {
         assert_eq!(bound(i as u32 + 1).2, n);
     }
 }
+
+// Check the parallel-reply bound from THREE-LINES.md against every
+// continuation off the reply row, even those that would actually lose.
+#[test]
+fn parallel_reply_sizes() {
+    let lines = axes();
+    for k in 1u32..9 {
+        let a = (1u128 << k) - 1;
+        let mut sizes = BTreeMap::<Profile, u16>::new();
+        for m in 4u32..=9 {
+            if m.abs_diff(k) <= 1 {
+                continue;
+            }
+            // Up to column permutations only the overlap matters.
+            for t in (m + k).saturating_sub(9)..=m.min(k) {
+                if k == 2 && t != 2 {
+                    continue;
+                }
+                let b = (((1u128 << t) - 1) | (((1u128 << (m - t)) - 1) << k)) << 9;
+                for line in lines {
+                    let live = line & !(a | b);
+                    let mut c = live;
+                    while c != 0 {
+                        if c & !lines[1] != 0 {
+                            let set = sizes.entry(profile(a | b | c, &lines)).or_default();
+                            *set |= 1 << m;
+                            assert!(set.count_ones() <= if k == 1 { 4 } else { 2 });
+                        }
+                        c = (c - 1) & live;
+                    }
+                }
+            }
+        }
+    }
+}

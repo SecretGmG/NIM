@@ -3387,6 +3387,8 @@ dependencies = [
 name = "nim21-square"
 version = "0.1.0"
 dependencies = [
+ "blake3",
+ "ctrlc",
  "rayon",
  "rustc-hash 2.1.4",
  "taking_game",

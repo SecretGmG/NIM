@@ -22,6 +22,7 @@ Machine-checked results about Nim21 (take any nonempty set of cells from one row
 | `lose_rect5`, `lose_four_holes5` | [Five](NimSquare/Five.lean) | The full 5×5 and the 5×5 with two holes in a row and two in a column away from their crossing are both second-player wins. |
 | `forces_iff`, `keepsFrame_iff` | [Force](NimSquare/Force.lean) | A forced goal meets every family closed under winning replies. When the interior and bare frame both lose, the defender can preserve the frame exactly when no unsafe handover is forced. |
 | `Five.forces_endShape`, `Five.must_reach_five` | [ForceFive](NimSquare/ForceFive.lean) | Every winning 5×5 strategy admits a play reaching the same five-cell shape up to relabelling. |
+| `Wins.third_line` | [Third](NimSquare/Third.lean) | If an opening of size 2 ≤ k < n wins, some losing position has holes requiring exactly three lines to cover. |
 | `wins_iff_escapes`, `Wins.double` | [Escape](NimSquare/Escape.lean) | If k wins, every two-move position starting with k admits a winning move that destroys all such decompositions. |
 | `lose_of_hook_tests`, `lose_rect9_of_hook_tests` | [Escape](NimSquare/Escape.lean) | A family of tests suffices for odd squares. All three 9×9 tests are open. |
 | `Wins.profile_bound` | [Escape](NimSquare/Escape.lean) | A weighted count bounds how many distinct P profiles a winning opening requires. The [9×9 weights](../ESCAPE.md) are verified in Rust. |

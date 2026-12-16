@@ -8,3 +8,5 @@ publish = false
 rayon.workspace = true
 rustc-hash.workspace = true
 taking_game.workspace = true
+blake3 = "1.8"
+ctrlc = { version = "3.5", features = ["termination"] }
