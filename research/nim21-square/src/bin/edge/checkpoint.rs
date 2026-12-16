@@ -111,7 +111,7 @@ impl Checkpoint {
         };
         let start = Instant::now();
         let flag = decode(BufReader::with_capacity(BUFFER, f), slots)?;
-        eprintln!(
+        progress!(
             "verified {} in {:.1}s",
             self.path.display(),
             start.elapsed().as_secs_f64()
@@ -120,6 +120,7 @@ impl Checkpoint {
     }
     pub(super) fn save(&self, slots: &[AtomicU16], recovered: bool) -> io::Result<()> {
         let start = Instant::now();
+        progress!("saving {} ...", self.path.display());
         let tmp = self
             .path
             .with_added_extension(format!("tmp.{}", std::process::id()));
@@ -136,7 +137,7 @@ impl Checkpoint {
                     .unwrap_or(Path::new(".")),
             )?
             .sync_all()?;
-            eprintln!(
+            progress!(
                 "saved {} ({} bytes) in {:.1}s",
                 self.path.display(),
                 file.metadata()?.len(),
@@ -167,7 +168,7 @@ pub(super) fn recover(path: &Path, slots: &mut [AtomicU16]) -> io::Result<()> {
             *slot.get_mut() = u16::from_le_bytes(*b);
         }
     }
-    eprintln!("imported {len} bytes from {}", path.display());
+    progress!("imported {len} bytes from {}", path.display());
     Ok(())
 }
 

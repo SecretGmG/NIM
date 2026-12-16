@@ -1,5 +1,20 @@
 //! Bounded-memory P/N for seven rows and nine columns.
 //! See EDGE.md for run limits, file format and recovery.
+// Terminal cancellation may close the pipes before the checkpoint finishes.
+// A failed log write must not unwind the search or the save.
+macro_rules! progress {
+    ($($arg:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stderr(), $($arg)*);
+    }};
+}
+macro_rules! answer {
+    ($($arg:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stdout(), $($arg)*);
+    }};
+}
+
 #[path = "edge/checkpoint.rs"]
 mod checkpoint;
 use checkpoint::Checkpoint;
@@ -225,7 +240,7 @@ impl Cache {
         Some(w)
     }
     fn status(&self) {
-        eprintln!(
+        progress!(
             "{:.1}s {} evaluations {} evictions",
             self.started.elapsed().as_secs_f64(),
             self.nodes.load(Relaxed),
@@ -263,12 +278,12 @@ fn survey(cache: &Cache, label: &str) {
                         *r ^= 1;
                     }
                 }
-                eprintln!("start {h}x{w} axis={axis} left={s}");
+                progress!("start {h}x{w} axis={axis} left={s}");
                 let Some(win) = cache.solve(b, 2) else {
                     return;
                 };
                 let p = !win;
-                println!(
+                answer!(
                     "{label}{h}x{w} {} left {s} {}",
                     if axis == 0 { "row" } else { "column" },
                     if p { "P" } else { "N" }
@@ -290,12 +305,16 @@ struct Run {
     board: Option<Board>,
 }
 impl Run {
-    fn parse() -> Result<Self, String> {
-        let mut args = std::env::args().skip(1);
+    fn parse(mut args: impl Iterator<Item = String>) -> Result<Self, String> {
+        let mut disposable = false;
         let mut run = Self::default();
         while let Some(flag) = args.next() {
+            if flag == "--no-cache" {
+                disposable = true;
+                continue;
+            }
             let value = args.next().ok_or(
-                "expected --cache FILE, --recover-prefix FILE, --seconds N or --board ROWS",
+                "expected --no-cache, --cache FILE, --recover-prefix FILE, --seconds N or --board ROWS",
             )?;
             match flag.as_str() {
                 "--cache" => run.path = Some(value.into()),
@@ -322,16 +341,33 @@ impl Run {
         if run.prefix.is_some() && run.path.is_none() {
             return Err("recovery requires a new --cache FILE".into());
         }
+        if disposable && run.path.is_some() {
+            return Err("--no-cache conflicts with --cache".into());
+        }
+        if !disposable && run.path.is_none() {
+            run.path = Some(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".local/clean.cache"));
+        }
         Ok(run)
     }
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let run = Run::parse()?;
-    let file = run.path.map(Checkpoint::open).transpose()?;
+    let run = Run::parse(std::env::args().skip(1))?;
+    if let Some(path) = &run.path {
+        progress!("checkpoint {} (Ctrl-C to stop and save)", path.display());
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+    } else {
+        progress!("checkpointing disabled");
+    }
+    let file = run.path.clone().map(Checkpoint::open).transpose()?;
     let stop = Arc::new(AtomicBool::new(false));
     let signal = Arc::clone(&stop);
-    ctrlc::set_handler(move || signal.store(true, Relaxed))?;
+    ctrlc::set_handler(move || {
+        signal.store(true, Relaxed);
+        progress!("stop requested, waiting for shutdown");
+    })?;
     let mut cache = Cache::new(stop);
     let mut recovered = false;
     let mut imported = false;
@@ -352,7 +388,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         ""
     };
-    eprintln!(
+    progress!(
         "{label}{} threads, 12 GiB cache",
         rayon::current_num_threads()
     );
@@ -362,7 +398,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let worker = scope.spawn(|| {
             if let Some(board) = run.board {
                 if let Some(win) = cache.solve(board, 2) {
-                    println!("{label}{board:?} {}", if win { "N" } else { "P" });
+                    answer!("{label}{board:?} {}", if win { "N" } else { "P" });
                 }
             } else {
                 survey(&cache, label);
@@ -410,6 +446,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Ok(())
     })?;
     if cache.stop.load(Relaxed) {
+        if let Some(path) = run.path.filter(|p| p.is_file()) {
+            progress!(
+                "checkpoint ready at {}. Rerun the same query to resume.",
+                path.display()
+            );
+        }
         return Err("search stopped before completion".into());
     }
     Ok(())
@@ -419,6 +461,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 mod tests {
     use super::*;
     use std::collections::HashMap;
+    #[test]
+    fn persistent_by_default() {
+        let parse = |args: &[&str]| Run::parse(args.iter().map(|s| s.to_string()));
+        assert!(
+            parse(&[])
+                .unwrap()
+                .path
+                .unwrap()
+                .ends_with(".local/clean.cache")
+        );
+        assert!(parse(&["--no-cache"]).unwrap().path.is_none());
+        assert!(parse(&["--cache", "x", "--no-cache"]).is_err());
+        assert!(parse(&["--recover-prefix", "x"]).is_err());
+    }
+
     #[test]
     fn agreement_with_direct_mex() {
         let mut seen: HashMap<u64, bool> = HashMap::new();
