@@ -4,6 +4,8 @@ On a full square grid, two players take turns removing any nonempty selection of
 
 **The odd-square conjecture remains open.** On both 5×5 and 7×7 the opener can force the same five-cell endgame against every winning defence. On 9×9 the position with that endgame inside a full two-row, two-column frame is winning for the opener. This rules out leaving the frame untouched until the opener plays there, even if the defender can change the inner strategy. [Forced plays and the obstruction to induction](FORCED.md)
 
+**What would a 9×9 counterexample require?** If the first player wins by taking five, six or seven cells, their strategy must be able to leave at least ten inequivalent losing shapes after their second move. The argument also gives a new way to settle 7×7 by checking two winning positions. [Opening tests and the 9×9 bounds](ESCAPE.md)
+
 ## Try this on 5×5
 
 Take three cells in one row. The only winning reply clears a different row. Now take the two survivors in your opening row. Your opponent faces a full 3×5 and must take two cells from one row to keep the win. In two replies you have forced a position with row lengths **5, 5, 3**. It has thirteen cells and no pairing. [Worked endgame and playable strategy](PATTERNS.md)

@@ -1,0 +1,7 @@
+k=1 total weight 7, maximum per profile 2, at least 4 profiles
+k=2 total weight 71, maximum per profile 10, at least 8 profiles
+k=3 total weight 81, maximum per profile 10, at least 9 profiles
+k=4 total weight 49, maximum per profile 6, at least 9 profiles
+k=5 total weight 64, maximum per profile 7, at least 10 profiles
+k=6 total weight 55, maximum per profile 6, at least 10 profiles
+k=7 total weight 55, maximum per profile 6, at least 10 profiles
