@@ -1,0 +1,4 @@
+board,table_MiB,policy,spill_MiB,min_cost,result,seconds,evaluations,evictions,reads,writes,hits,peak_bytes,device_read_bytes,device_write_bytes
+"3,511,511,511,511",4,replace,16,4,timeout,90.0468,2252429,1377873,801991,122664,658524,12582912,2049138688,455938048
+"3,511,511,511,511",4,replace,0,4,P,71.4569,11986538,11086231,0,0,0,6295552,0,0
+"3,511,511,511,511",8,replace,0,4,P,10.2933,1485767,356193,0,0,0,11005952,0,0

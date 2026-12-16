@@ -53,7 +53,7 @@ A Lean project proves the pairing principle, every even square, 3×3 and 5×5. I
 - [Read the odd-square theorem](PROOF.md). The proof uses empty rows, empty columns and the untouched rectangle in the middle.
 - [See exactly when two damaged rows make a losing position](TWO-ROWS.md). This gives a positive strategy for an infinite family, including every two-row board.
 - [Compare a forced strategy with the shortest possible route to a pairing](PAIRING-DISTANCE.md). If both players cooperate and every line must stay live, the minimum is six moves on large odd squares for some openings and seven for the rest.
-- [Save and resume the 7×9 search](EDGE.md). Checkpoint costs, interruption behaviour and recovery limits.
+- [Save and resume the 7×9 search](EDGE.md). The [RAM and disk experiments](EDGE-MEMORY.md) compare recomputation with disk spill under hard memory limits.
 - [Reproduce the computations and inspect the failed strategies](RESEARCH.md).
 
 The main programs use stable Rust and need no external crates. The 7×7 programs in [SEVEN.md](SEVEN.md) use the workspace solver. From this directory, run `cargo run --release --bin distance` for the 3×3 and 5×5 tables.

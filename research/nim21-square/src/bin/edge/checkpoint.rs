@@ -1,13 +1,11 @@
 //! The slot address is part of the key. Preserve it even for empty slots.
 //! Never load a partial or incompatible checkpoint as a completed save.
+use super::slot::Slot;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU16, Ordering::Relaxed};
 use std::time::Instant;
 
-// Change the version if the rank, permutation, layout or game rules change.
-const MAGIC: &[u8; 8] = b"NIM79C01";
 const BLOCK: usize = 64;
 const BUFFER: usize = 4 << 20;
 
@@ -15,10 +13,10 @@ fn invalid(msg: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, msg)
 }
 
-fn encode(mut out: impl Write, slots: &[AtomicU16], recovered: bool) -> io::Result<()> {
+fn encode<S: Slot>(mut out: impl Write, slots: &[S], recovered: bool) -> io::Result<()> {
     let mut hash = blake3::Hasher::new();
-    let mut data = Vec::with_capacity(BUFFER + 2 * BLOCK + 8);
-    data.extend_from_slice(MAGIC);
+    let mut data = Vec::with_capacity(BUFFER + 4 * BLOCK + 8);
+    data.extend_from_slice(S::MAGIC);
     data.extend_from_slice(&(slots.len() as u64).to_le_bytes());
     data.push(u8::from(recovered));
     for block in slots.chunks(BLOCK) {
@@ -28,10 +26,10 @@ fn encode(mut out: impl Write, slots: &[AtomicU16], recovered: bool) -> io::Resu
         data.extend_from_slice(&[0; 8]);
         let mut mask = 0u64;
         for (i, x) in block.iter().enumerate() {
-            let v = x.load(Relaxed);
+            let v = x.read();
             if v != 0 {
                 mask |= 1 << i;
-                data.extend_from_slice(&v.to_le_bytes());
+                data.extend_from_slice(&v.to_le_bytes()[..S::WIDTH]);
             }
         }
         data[offset..offset + 8].copy_from_slice(&mask.to_le_bytes());
@@ -48,10 +46,10 @@ fn encode(mut out: impl Write, slots: &[AtomicU16], recovered: bool) -> io::Resu
 }
 
 // The caller must discard the table on any error.
-fn decode(mut input: impl Read, slots: &mut [AtomicU16]) -> io::Result<bool> {
+fn decode<S: Slot>(mut input: impl Read, slots: &mut [S]) -> io::Result<bool> {
     let mut header = [0; 17];
     input.read_exact(&mut header)?;
-    if &header[..8] != MAGIC
+    if &header[..8] != S::MAGIC
         || header[8..16] != (slots.len() as u64).to_le_bytes()
         || header[16] > 1
     {
@@ -59,7 +57,7 @@ fn decode(mut input: impl Read, slots: &mut [AtomicU16]) -> io::Result<bool> {
     }
     let mut hash = blake3::Hasher::new();
     hash.update(&header);
-    let mut buf = [0; 8 + 2 * BLOCK];
+    let mut buf = [0; 8 + 4 * BLOCK];
     let mut data = Vec::with_capacity(BUFFER + buf.len());
     for block in slots.chunks_mut(BLOCK) {
         input.read_exact(&mut buf[..8])?;
@@ -67,16 +65,18 @@ fn decode(mut input: impl Read, slots: &mut [AtomicU16]) -> io::Result<bool> {
         if block.len() < 64 && mask >> block.len() != 0 {
             return Err(invalid("invalid slot mask"));
         }
-        let end = 8 + 2 * (mask.count_ones() as usize);
+        let end = 8 + S::WIDTH * (mask.count_ones() as usize);
         input.read_exact(&mut buf[8..end])?;
         data.extend_from_slice(&buf[..end]);
         if data.len() >= BUFFER {
             hash.update(&data);
             data.clear();
         }
-        for pair in buf[8..end].as_chunks::<2>().0 {
+        for pair in buf[8..end].chunks_exact(S::WIDTH) {
             let i = mask.trailing_zeros() as usize;
-            *block[i].get_mut() = u16::from_le_bytes(*pair);
+            let mut bytes = [0; 4];
+            bytes[..S::WIDTH].copy_from_slice(pair);
+            block[i].write(u32::from_le_bytes(bytes));
             mask &= mask - 1;
         }
     }
@@ -103,7 +103,7 @@ impl Checkpoint {
         lock.try_lock().map_err(io::Error::from)?;
         Ok(Self { path, _lock: lock })
     }
-    pub(super) fn load(&self, slots: &mut [AtomicU16]) -> io::Result<Option<bool>> {
+    pub(super) fn load<S: Slot>(&self, slots: &mut [S]) -> io::Result<Option<bool>> {
         let f = match File::open(&self.path) {
             Ok(f) => f,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -118,7 +118,7 @@ impl Checkpoint {
         );
         Ok(Some(flag))
     }
-    pub(super) fn save(&self, slots: &[AtomicU16], recovered: bool) -> io::Result<()> {
+    pub(super) fn save<S: Slot>(&self, slots: &[S], recovered: bool) -> io::Result<()> {
         let start = Instant::now();
         progress!("saving {} ...", self.path.display());
         let tmp = self
@@ -154,7 +154,10 @@ impl Checkpoint {
 
 // Explicit recovery only. There is no checksum in the interrupted
 // little-endian raw dump. Never clear its provenance on a later save.
-pub(super) fn recover(path: &Path, slots: &mut [AtomicU16]) -> io::Result<()> {
+pub(super) fn recover<S: Slot>(path: &Path, slots: &mut [S]) -> io::Result<()> {
+    if S::WIDTH != 2 {
+        return Err(invalid("raw recovery requires --cache-mib 12288"));
+    }
     let mut f = File::open(path)?;
     let len = usize::try_from(f.metadata()?.len()).map_err(|_| invalid("raw prefix too long"))?;
     if len == 0 || len > 2 * slots.len() || len % 2 != 0 {
@@ -165,7 +168,7 @@ pub(super) fn recover(path: &Path, slots: &mut [AtomicU16]) -> io::Result<()> {
         let bytes = &mut buf[..chunk.len() * 2];
         f.read_exact(bytes)?;
         for (slot, b) in chunk.iter_mut().zip(bytes.as_chunks::<2>().0) {
-            *slot.get_mut() = u16::from_le_bytes(*b);
+            slot.write(u16::from_le_bytes(*b).into());
         }
     }
     progress!("imported {len} bytes from {}", path.display());
@@ -175,6 +178,19 @@ pub(super) fn recover(path: &Path, slots: &mut [AtomicU16]) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicU16, Ordering::Relaxed};
+    #[test]
+    fn full_width_outcomes_round_trip_and_reject_legacy_layout() {
+        use std::sync::atomic::AtomicU32;
+        let value = AtomicU32::new(0x9abc1234);
+        let mut bytes = Vec::new();
+        encode(&mut bytes, &[value], false).unwrap();
+        let mut output = [AtomicU32::default()];
+        assert!(!decode(&bytes[..], &mut output).unwrap());
+        assert_eq!(output[0].read(), 0x9abc1234);
+        assert!(decode(&bytes[..], &mut [AtomicU16::default()]).is_err());
+    }
+
     #[test]
     fn restores_sparse_addresses_and_provenance() {
         let slots: Vec<_> = (0..135).map(|_| AtomicU16::new(0)).collect();

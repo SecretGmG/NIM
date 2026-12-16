@@ -17,9 +17,16 @@ macro_rules! answer {
 
 #[path = "edge/checkpoint.rs"]
 mod checkpoint;
+#[path = "edge/slot.rs"]
+mod slot;
+#[path = "edge/spill.rs"]
+mod spill;
 use checkpoint::Checkpoint;
 use rayon::prelude::*;
+use slot::Slot;
+use spill::Spill;
 use std::sync::atomic::{AtomicU16, AtomicU64, Ordering::Relaxed};
+use std::sync::{Mutex, atomic::AtomicU32};
 use std::time::Instant;
 use std::{
     io,
@@ -151,25 +158,41 @@ fn children(b: Board, mut f: impl FnMut(Board) -> bool) -> bool {
     false
 }
 
-// An odd multiplier permutes the 45-bit ranks. Store 30 bits in
-// the address and 15 in the entry, leaving one bit for the outcome.
-const WAYS: usize = 6;
-struct Cache {
-    slots: Vec<AtomicU16>,
+const LEGACY_MIB: usize = 12288;
+struct Cache<S: Slot> {
+    slots: Vec<S>,
+    spill: Option<Mutex<Spill>>,
+    protect: bool,
+    cost: u64,
     nodes: AtomicU64,
     replaced: AtomicU64,
     started: Instant,
     stop: Arc<AtomicBool>,
 }
-impl Cache {
-    fn new(stop: Arc<AtomicBool>) -> Self {
-        Self {
-            slots: (0..(WAYS << 30)).map(|_| AtomicU16::new(0)).collect(),
+impl<S: Slot> Cache<S> {
+    fn new(stop: Arc<AtomicBool>, run: &Run) -> io::Result<Self> {
+        let count = (run.mib << 20) / S::WIDTH;
+        let mut slots = Vec::new();
+        slots.try_reserve_exact(count).map_err(io::Error::other)?;
+        slots.resize_with(count, S::default);
+        Ok(Self {
+            slots,
+            spill: run
+                .spill
+                .map(|mib| {
+                    Spill::new(
+                        &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".local"),
+                        mib,
+                    )
+                })
+                .transpose()?,
+            protect: run.protect,
+            cost: run.cost,
             nodes: AtomicU64::new(0),
             replaced: AtomicU64::new(0),
             started: Instant::now(),
             stop,
-        }
+        })
     }
     // Once stop is set it is never cleared. An interrupted search cannot
     // publish a result or back up a guessed value to a parent.
@@ -182,20 +205,27 @@ impl Cache {
             return Some(false);
         }
         let hash = k.wrapping_mul(0x9e3779b97f4a7c15) & ((1 << 45) - 1);
-        let tag = hash as u16 & 32767;
-        let i = (hash >> 15) as usize * WAYS;
-        let bucket = &self.slots[i..i + WAYS];
-        let mut slot = WAYS;
+        let (index, tag) = S::address(hash, self.slots.len() / S::WAYS);
+        let bucket = &self.slots[index * S::WAYS..][..S::WAYS];
+        let mut slot = S::WAYS;
         for (j, x) in bucket.iter().enumerate() {
-            let value = x.load(Relaxed);
+            let value = x.read();
             if value == 0 {
                 slot = j;
                 break;
             }
-            if value & 32767 == tag {
-                return Some(value >> 15 != 0);
+            if value & (S::WIN - 1) == tag {
+                return Some(value & S::WIN != 0);
             }
         }
+        if slot == S::WAYS
+            && let Some(spill) = &self.spill
+            && let Some(win) = spill.lock().unwrap().access(k, None)
+        {
+            return Some(win);
+        }
+        // Approximate expansion cost in parallel. It only influences retention.
+        let before = self.nodes.load(Relaxed);
         let w = if depth > 0 {
             self.parallel(b, depth)
         } else {
@@ -215,22 +245,35 @@ impl Cache {
         if self.stop.load(Relaxed) {
             return None;
         }
-        let v = tag | ((w as u16) << 15);
+        let v = tag | if w { S::WIN } else { 0 };
         if v != 0 {
             // Check again after searching, since other positions may have
             // filled this bucket meanwhile.
             for x in &bucket[slot..] {
-                let old = x.load(Relaxed);
-                if old == 0 || old & 32767 == tag {
-                    x.store(v, Relaxed);
+                let old = x.read();
+                if old == 0 || old & (S::WIN - 1) == tag {
+                    x.write(v);
                     slot = 0;
                     break;
                 }
-                slot = WAYS;
+                slot = S::WAYS;
             }
-            if slot == WAYS {
-                let pos = self.replaced.fetch_add(1, Relaxed) as usize % WAYS;
-                bucket[pos].store(v, Relaxed);
+            if slot == S::WAYS {
+                let ticket = self.replaced.fetch_add(1, Relaxed) as usize;
+                let costly = self.nodes.load(Relaxed).saturating_sub(before) >= self.cost;
+                if costly && let Some(spill) = &self.spill {
+                    spill.lock().unwrap().access(k, Some(w));
+                }
+                let pos = if self.protect {
+                    if costly {
+                        S::WAYS - 1
+                    } else {
+                        ticket % (S::WAYS - 1)
+                    }
+                } else {
+                    ticket % S::WAYS
+                };
+                bucket[pos].write(v);
             }
         }
         let n = self.nodes.fetch_add(1, Relaxed);
@@ -241,7 +284,7 @@ impl Cache {
     }
     fn status(&self) {
         progress!(
-            "{:.1}s {} evaluations {} evictions",
+            "{:.4}s {} evaluations {} evictions",
             self.started.elapsed().as_secs_f64(),
             self.nodes.load(Relaxed),
             self.replaced.load(Relaxed)
@@ -263,7 +306,7 @@ impl Cache {
             .any(|(_, x)| self.solve(x, depth - 1) != Some(true))
     }
 }
-fn survey(cache: &Cache, label: &str) {
+fn survey(cache: &Cache<impl Slot>, label: &str) {
     for (h, w) in [(5, 7), (5, 9), (6, 7), (7, 7), (6, 9), (7, 8), (7, 9)] {
         let row = (1 << w) - 1;
         let full = std::array::from_fn(|i| if i < h { row } else { 0 });
@@ -299,6 +342,10 @@ fn survey(cache: &Cache, label: &str) {
 
 #[derive(Default)]
 struct Run {
+    mib: usize,
+    protect: bool,
+    cost: u64,
+    spill: Option<u64>,
     path: Option<PathBuf>,
     prefix: Option<PathBuf>,
     seconds: Option<Duration>,
@@ -307,16 +354,28 @@ struct Run {
 impl Run {
     fn parse(mut args: impl Iterator<Item = String>) -> Result<Self, String> {
         let mut disposable = false;
-        let mut run = Self::default();
+        let mut run = Self {
+            mib: 512,
+            cost: 4,
+            ..Self::default()
+        };
         while let Some(flag) = args.next() {
             if flag == "--no-cache" {
                 disposable = true;
                 continue;
             }
-            let value = args.next().ok_or(
-                "expected --no-cache, --cache FILE, --recover-prefix FILE, --seconds N or --board ROWS",
-            )?;
+            let value = args.next().ok_or("expected a value after the option")?;
             match flag.as_str() {
+                "--cache-mib" => run.mib = value.parse().map_err(|_| "invalid cache size")?,
+                "--spill-mib" => run.spill = Some(value.parse().map_err(|_| "invalid spill size")?),
+                "--cost" => run.cost = value.parse().map_err(|_| "invalid cost")?,
+                "--policy" => {
+                    run.protect = match value.as_str() {
+                        "replace" => false,
+                        "protect" => true,
+                        _ => return Err("expected replace or protect".into()),
+                    }
+                }
                 "--cache" => run.path = Some(value.into()),
                 "--recover-prefix" => run.prefix = Some(value.into()),
                 "--seconds" => {
@@ -338,6 +397,14 @@ impl Run {
                 _ => return Err(format!("unknown option {flag}")),
             }
         }
+        if !(1..=LEGACY_MIB).contains(&run.mib)
+            || run.spill.is_some_and(|m| !(1..=65536).contains(&m))
+        {
+            return Err("cache must be 1..12288 MiB and spill 1..65536 MiB".into());
+        }
+        if run.prefix.is_some() && run.mib != LEGACY_MIB {
+            return Err("raw recovery requires --cache-mib 12288".into());
+        }
         if run.prefix.is_some() && run.path.is_none() {
             return Err("recovery requires a new --cache FILE".into());
         }
@@ -345,7 +412,16 @@ impl Run {
             return Err("--no-cache conflicts with --cache".into());
         }
         if !disposable && run.path.is_none() {
-            run.path = Some(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".local/clean.cache"));
+            let name = if run.mib == LEGACY_MIB {
+                "clean.cache".to_owned()
+            } else {
+                format!("clean-{}.cache", run.mib)
+            };
+            run.path = Some(
+                PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .join(".local")
+                    .join(name),
+            );
         }
         Ok(run)
     }
@@ -353,6 +429,23 @@ impl Run {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let run = Run::parse(std::env::args().skip(1))?;
+    // Keep worker stacks and per-worker search buffers bounded too.
+    let threads = std::env::var("RAYON_NUM_THREADS")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(4)
+        .clamp(1, 4);
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(threads)
+        .build_global()?;
+    if run.mib == LEGACY_MIB {
+        execute::<AtomicU16>(run)
+    } else {
+        execute::<AtomicU32>(run)
+    }
+}
+
+fn execute<S: Slot>(run: Run) -> Result<(), Box<dyn std::error::Error>> {
     if let Some(path) = &run.path {
         progress!("checkpoint {} (Ctrl-C to stop and save)", path.display());
         if let Some(parent) = path.parent() {
@@ -368,7 +461,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         signal.store(true, Relaxed);
         progress!("stop requested, waiting for shutdown");
     })?;
-    let mut cache = Cache::new(stop);
+    let mut cache = Cache::<S>::new(stop, &run)?;
     let mut recovered = false;
     let mut imported = false;
     if let Some(cp) = &file {
@@ -389,8 +482,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ""
     };
     progress!(
-        "{label}{} threads, 12 GiB cache",
-        rayon::current_num_threads()
+        "{label}{} threads, {} MiB cache",
+        rayon::current_num_threads(),
+        run.mib
     );
     cache.started = Instant::now();
     std::thread::scope(|scope| -> io::Result<()> {
@@ -437,6 +531,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
         worker.join().expect("search thread failed");
+        if let Some(spill) = &cache.spill {
+            spill.lock().unwrap().report();
+        }
         cache.status();
         if let Some(cp) = &file
             && (imported || cache.nodes.load(Relaxed) != saved)
@@ -469,11 +566,33 @@ mod tests {
                 .unwrap()
                 .path
                 .unwrap()
-                .ends_with(".local/clean.cache")
+                .ends_with(".local/clean-512.cache")
         );
         assert!(parse(&["--no-cache"]).unwrap().path.is_none());
         assert!(parse(&["--cache", "x", "--no-cache"]).is_err());
         assert!(parse(&["--recover-prefix", "x"]).is_err());
+        for flag in ["--cache-mib", "--spill-mib"] {
+            assert!(parse(&[flag, "0"]).is_err());
+            assert!(parse(&[flag, "999999"]).is_err());
+        }
+        assert!(
+            parse(&["--cache-mib", "12288"])
+                .unwrap()
+                .path
+                .unwrap()
+                .ends_with(".local/clean.cache")
+        );
+        assert!(
+            parse(&[
+                "--cache-mib",
+                "1",
+                "--cache",
+                "fresh",
+                "--recover-prefix",
+                "x"
+            ])
+            .is_err()
+        );
     }
 
     #[test]
@@ -497,6 +616,23 @@ mod tests {
     }
 
     #[test]
+    fn bounded_table_matches_labelled_games() {
+        let run = Run {
+            mib: 1,
+            ..Run::default()
+        };
+        let cache = Cache::<AtomicU32>::new(Arc::new(AtomicBool::new(false)), &run).unwrap();
+        assert_eq!(cache.slots.len(), 1 << 18);
+        for (mask, g) in nim21_square::labelled_nimbers(4, 4).into_iter().enumerate() {
+            let mut b = [0; 7];
+            for (i, row) in b[..4].iter_mut().enumerate() {
+                *row = ((mask >> (i * 4)) & 15) as u16;
+            }
+            assert_eq!(cache.solve(b, 0), Some(g != 0));
+        }
+    }
+
+    #[test]
     fn all_nine_columns() {
         for r in 0..512 {
             let expected = (0..9).fold(0u64, |a, i| a | (((r as u64 >> i) & 1) << (i * 7)));
@@ -508,7 +644,10 @@ mod tests {
 
     #[test]
     fn cancelled_query_never_produces_an_answer() {
-        let stopped = Cache {
+        let stopped = Cache::<AtomicU32> {
+            spill: None,
+            protect: false,
+            cost: 4,
             slots: Vec::new(),
             started: Instant::now(),
             nodes: AtomicU64::new(0),

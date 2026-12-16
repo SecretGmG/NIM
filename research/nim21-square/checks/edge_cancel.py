@@ -1,4 +1,4 @@
-"""Linux smoke test. Build edge in release mode first. Requires 12 GiB plus overhead."""
+"""Linux smoke test. Build edge in release mode first. Uses a 1 MiB cache."""
 
 from pathlib import Path
 import signal
@@ -8,7 +8,7 @@ import tempfile
 binary = Path(__file__).resolve().parents[3] / "target/release/edge"
 with tempfile.TemporaryDirectory() as folder:
     cache = Path(folder) / "test.cache"
-    command = [binary, "--cache", cache, "--seconds", "60"]
+    command = [binary, "--cache-mib", "1", "--cache", cache, "--seconds", "60"]
     for sig in (signal.SIGINT, signal.SIGTERM):
         with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                               text=True) as proc:

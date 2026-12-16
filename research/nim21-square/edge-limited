@@ -1,0 +1,35 @@
+#!/usr/bin/env python3
+"""Launch edge in a hard-limited Linux cgroup, including filesystem cache."""
+import argparse
+import os
+from pathlib import Path
+
+parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+parser.add_argument("--ram-mib", type=int, default=576, help="whole job including file cache (default 576)")
+parser.add_argument("--cache-mib", type=int, help="table size (defaults to RAM minus 64 MiB)")
+args, rest = parser.parse_known_args()
+if not 65 <= args.ram_mib <= 12352:
+    parser.error("--ram-mib must be between 65 and 12352")
+table = args.cache_mib if args.cache_mib is not None else args.ram_mib - 64
+if not 1 <= table <= args.ram_mib - 64:
+    parser.error("leave at least 64 MiB for workers, checkpoint buffers and file cache")
+
+# Run the check inside the new scope. Refuse to start the solver if the
+# memory controller is unavailable or the requested limits were ignored.
+verify = r"""
+set -eu
+group=/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)
+if [ "$(cat "$group/memory.max")" != "$1" ] || [ "$(cat "$group/memory.swap.max")" != 0 ]; then
+    echo "Cannot verify memory and swap limits." >&2
+    exit 1
+fi
+shift
+exec "$@"
+"""
+binary = Path(__file__).resolve().parents[2] / "target/release/edge"
+os.execvp("systemd-run", [
+    "systemd-run", "--user", "--scope", "-q",
+    "-p", f"MemoryMax={args.ram_mib}M", "-p", "MemorySwapMax=0",
+    "sh", "-c", verify, "edge-limited", str(args.ram_mib << 20),
+    str(binary), *rest, "--cache-mib", str(table),
+])
