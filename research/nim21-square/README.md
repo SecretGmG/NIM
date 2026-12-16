@@ -2,7 +2,7 @@
 
 On a full square grid, two players take turns removing any nonempty selection of cells from a single row or column. Gaps are allowed. Whoever takes the last cell wins. The conjecture says the second player can win on every square of side at least two.
 
-**The odd-square conjecture remains open.** On the squares themselves, the investigation gives a forced odd endgame on 5×5, an exact threshold for parity-based strategies there, and a growing lower bound on how soon a fixed mirror can take over.
+**The odd-square conjecture remains open.** On both 5×5 and 7×7 the opener can force the same five-cell endgame against every winning defence. On 9×9 the position with that endgame inside a full two-row, two-column frame is winning for the opener. This rules out leaving the frame untouched until the opener plays there, even if the defender can change the inner strategy. [Forced plays and the obstruction to induction](FORCED.md)
 
 ## Try this on 5×5
 
@@ -40,7 +40,7 @@ On **3×3**, at most two replies suffice. On **7×7**, a fresh search independen
 
 ## Machine-checked proofs
 
-A Lean project proves the pairing principle, every even square and the 3×3 square, and reduces every odd square to its openings of at most n−2 cells. [Lean proofs](lean/README.md)
+A Lean project proves the pairing principle, every even square, 3×3 and 5×5. It also proves that a single two-line pattern of holes can answer at most four opening sizes. Two particular patterns would suffice to settle 9×9 if both are losing. Their outcomes are unknown. [Opening sizes and reply patterns](COVER.md) · [Lean proofs](lean/README.md)
 
 ## Where to start
 
