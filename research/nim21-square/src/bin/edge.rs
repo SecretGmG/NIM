@@ -427,7 +427,16 @@ impl Run {
     }
 }
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
+// Report errors as plain messages. Every failure, including a stopped
+// search, exits with status 1.
+fn main() {
+    if let Err(e) = start() {
+        progress!("Error: {e}");
+        std::process::exit(1);
+    }
+}
+
+fn start() -> Result<(), Box<dyn std::error::Error>> {
     let run = Run::parse(std::env::args().skip(1))?;
     // Keep worker stacks and per-worker search buffers bounded too.
     let threads = std::env::var("RAYON_NUM_THREADS")

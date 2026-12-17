@@ -10,8 +10,7 @@
 use std::ops::ControlFlow;
 
 use crate::{
-    Lines, MAX_LINES, Nodes, Part,
-    grid::Grid,
+    Lines, MAX_LINES, Nodes, Part, grid,
     label::{self, canonical, find, union},
     nodes_iter,
 };
@@ -101,12 +100,9 @@ pub(crate) fn parts(lines: &[Nodes], grids: bool) -> Vec<Part> {
             .collect();
         merge_twins(&mut classes);
         let grid = grids
-            .then(|| Grid::from_classes(component.len(), &classes))
+            .then(|| grid::from_classes(component.len(), &classes))
             .flatten();
-        parts.push(match grid {
-            Some(grid) => Part::from_grid(grid),
-            None => canonical(component.len(), &classes),
-        });
+        parts.push(grid.unwrap_or_else(|| canonical(component.len(), &classes)));
     }
     simplify(&mut parts);
     parts
@@ -175,7 +171,7 @@ pub(crate) fn simplify(parts: &mut Vec<Part>) {
 }
 
 /// Sorts classes by lines and merges classes with equal lines.
-fn merge_twins(classes: &mut Vec<Class>) {
+pub(crate) fn merge_twins(classes: &mut Vec<Class>) {
     classes.sort_unstable_by_key(|c| c.lines);
     classes.dedup_by(|later, kept| {
         let twins = later.lines == kept.lines;

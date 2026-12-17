@@ -66,7 +66,7 @@ cargo run --release --bin arms -- 6
 cargo run --release --bin twoline -- 7
 ```
 
-`sustain` reads the five scores from [results/polynomial.txt](results/polynomial.txt). `arms` prints exact nimbers instead of outcomes when `EXACT=1` is set.
+`sustain` reads the five scores from [results/polynomial.txt](results/polynomial.txt). Its yes/no answers are reproducible. The counts of boards, attacks and scored positions depend on which branches the parallel search visits first, so they vary between runs. `arms` prints exact nimbers instead of outcomes when `EXACT=1` is set.
 
 ## Other rectangles
 

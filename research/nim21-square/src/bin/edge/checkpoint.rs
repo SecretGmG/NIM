@@ -53,7 +53,9 @@ fn decode<S: Slot>(mut input: impl Read, slots: &mut [S]) -> io::Result<bool> {
         || header[8..16] != (slots.len() as u64).to_le_bytes()
         || header[16] > 1
     {
-        return Err(invalid("incompatible edge checkpoint"));
+        return Err(invalid(
+            "incompatible edge checkpoint (written with another --cache-mib or format)",
+        ));
     }
     let mut hash = blake3::Hasher::new();
     hash.update(&header);

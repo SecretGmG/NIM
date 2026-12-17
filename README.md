@@ -13,7 +13,7 @@ mazes and arbitrary drawings are all taking games.
 | [`crates/taking_game`](crates/taking_game) | Taking games on hypergraphs (up to 128 nodes): labelled `Position`s, `Part`s in normal form (canonical in general, bit matrices for rectangles and mazes), twin-class move reduction, mirror-symmetry certificates, move analysis for bots and hints, and a `Builder` for grids, cuboids, triangles, Kayles, complete graphs and sums. |
 | [`crates/nim_studio`](crates/nim_studio) | Bevy desktop app: draw games, play them against a person or the bot, and analyse positions interactively. |
 | [`crates/nim_light`](crates/nim_light) | Terminal maze version: walls split corridors, with an editor, CPU opponent and persistent solver cache. |
-| [`research/nim21-square`](research/nim21-square) | Proofs and dependency-free verification programs about Nim21 on squares and three-row rectangles. |
+| [`research/nim21-square`](research/nim21-square) | Nim21 research, including [Lean proofs](research/nim21-square/lean), Rust verification tools and resumable searches. |
 
 ```sh
 cargo run -p nim_studio --release                        # the drawing app
@@ -25,47 +25,78 @@ cargo bench -p taking_game
 
 The studio needs Rust 1.97.1 or newer (Bevy 0.20).
 
-## How the solver works
+## Choosing a solver interface
 
-A position splits into connected parts whose nimbers XOR together; equal parts
-cancel and single lines (Nim heaps) merge into one heap. Nodes on exactly the
-same lines are interchangeable, so a part is stored as its *twin classes*, each
-a line set with a count, and only one move per "how many of each class" is
-generated. Each part gets an exact canonical form by individualisation and
-refinement (as in nauty): colour refinement on the line–class incidence graph,
-then a search over the lines refinement cannot separate, pruned by the
-automorphisms it finds. Those automorphisms also prune moves: only one line
-per orbit is played, and a move is skipped when a symmetry maps it to a
-smaller one. The cache is keyed by a 128-bit fingerprint of the canonical form
-(collisions are possible in principle, at odds of about 1e-21 for a billion
-entries). A connected part may have at most 128 lines. Parts with a
-line-preserving, fixed-point-free involution that moves every node off its own
-lines are won by the second player by mirroring, so they are recognised as
-nimber zero without search.
+| Question | Interface |
+| --- | --- |
+| Which labelled nodes can I take? | Use `Position::is_move` to check a selection and `Position::play` to apply it. Keep the node labels for the UI. |
+| What is the nimber? | Pass `position.parts()` to `Evaluator::nimber`. Reuse the evaluator across related positions to share cached results. |
+| Can the next player force a win? | Ask `Evaluator::has_nimber(&parts, 0)`. A true result means the next player loses against perfect play. |
+| Which move should the bot make? | Use `analysis::bot_move` for one move or `analysis::analyse` to evaluate representatives of the distinct moves. |
+| Can I describe many identical nodes without assigning each a label? | Use `weighted_parts` with one line mask and multiplicity per class of interchangeable nodes. |
 
-Parts whose lines fall into rows and columns (every node on at most one of
-each, as in rectangles, mazes and everything reached from them) take a faster
-path. Up to 8×8 such a part is a 0/1 matrix in one `u64`, so moves and
-splitting are bit operations, and its key is the matrix with rows and columns
-sorted by their bits until nothing changes, from both orientations. That is
-not canonical (the same game can end up in a few forms, costing some cache
-hits), but it is far cheaper than exact labelling, and rectangles solve 3–6×
-faster than they would through the general path. Moves stay in this form;
-other games never use it.
+To check an optimization, compare the same positions on a single thread
+before measuring parallel speed. The example reports the result and search
+statistics. The test suite compares the solver with a direct subset calculation.
 
-The search is lazy. To decide whether a part has nimber t it looks for one
-option with nimber t, and only examines every option of parts that really
-have it; the nimber of a position is found by asking about 0, 1, 2, … in turn,
-and the bots only ever ask about 0. Most positions are settled by an option
-that is already cached, so options are first screened by a cheap hash that
-ignores labels and are only canonicalised if some cached part matches it.
-The cache remembers both nimbers and values a part was shown not to have. The
-smaller parts of sums are evaluated exhaustively. Both searches run on all
-cores: the first option of a position is searched alone and the rest in
-parallel, abandoning them once one settles the question, and positions
-another worker is busy with are postponed instead of repeated.
+```sh
+THREADS=1 cargo run -p taking_game --release --example solve -- rect 5 5
+THREADS=1 cargo run -p taking_game --release --example solve -- triangle 5
+cargo test --release -p taking_game --test brute_force
+```
 
-Correctness is cross-checked against exhaustive subset dynamic programming on
-grids, sparse grids and mazes, triangles, complete graphs, Kayles and random
-hypergraphs, and every position of a 4×4 grid is checked to get the same
-nimber through both paths.
+## From a board to a solver key
+
+A `Position` keeps the labels a player sees. It represents each line as a
+bit set over at most 128 nodes. For evaluation, the solver drops redundant
+lines and splits the board into independent connected parts. Their nimbers
+combine by XOR, so equal parts cancel in pairs and single-line heaps merge
+into one heap.
+
+Each connected part has at most 128 lines. Its representation depends on
+how the lines intersect.
+
+- **General hypergraphs.** Nodes on exactly the same lines form a twin
+  class. A move only needs to specify how many nodes to take from each
+  class. The solver labels the line–class incidence graph by colour
+  refinement and individualisation. Automorphisms prune both the labelling
+  search and equivalent moves. The packed representation stores short
+  encodings inline.
+- **Grids and mazes.** When lines can be split into rows and columns
+  with at most one node at each crossing, the solver can use a bit matrix.
+  Up to 8×8 it fits in a single `u64`. The wider representation uses
+  sixteen `u16` rows and supports up to 16 rows and 16 columns within
+  the position's node limit. Components shrink back to the compact form
+  when they fit. The solver sorts rows and columns from both orientations.
+  Equivalent boards can produce different keys, costing some cache hits.
+
+The evaluator uses 128-bit fingerprints as cache keys. A collision could
+give a wrong answer. A separate, cheaper hash screens for possible cache
+hits before expensive labelling. A line-preserving involution that maps
+every move to a disjoint reply certifies a zero nimber by mirroring.
+
+Nim Light still reads existing cache files. Components that now use the
+wide grid representation have new fingerprints, so the solver recomputes
+them on first use. Grids up to 8×8 keep their previous fingerprints.
+
+## Evaluating a position
+
+A part has nimber `t` exactly when its options reach every value below
+`t` and none reaches `t`. One option with value `t` therefore suffices
+to rule it out. The evaluator shares exact answers and excluded values
+between searches. To test a sum, it evaluates the smaller parts and XORs
+their nimbers into the target for the remaining part.
+
+Workers try an open option first, then search remaining alternatives in
+parallel where useful. They defer work another worker has claimed and
+stop sibling searches once a witness settles the question. Cancellation
+keeps completed results available for the next query.
+
+With multiple threads, the evaluator can split work at any depth by
+default. Call `set_parallel_depth` after setting the thread count to
+limit splitting. Only exact nimbers are exported by `entries()`.
+
+The [brute-force tests](crates/taking_game/tests/brute_force.rs) compute
+nimbers directly over subsets of small boards. They cover grids, mazes,
+triangles, complete graphs, Kayles and random hypergraphs. The research
+tools have [separate checks and reproduction instructions](research/nim21-square/README.md).

@@ -1,25 +1,8 @@
 //! Exact win/loss search, with partial relabelling for reuse across branches.
 //! Store the entire rearranged board as the key. Further relabellings can miss
 //! cache hits, but cannot identify positions with different move trees.
+use nim21_square::byte_board::{order_rows, transpose};
 use std::collections::HashMap;
-
-fn transpose(mut x: u64) -> u64 {
-    for (shift, mask) in [
-        (7, 0x00aa00aa00aa00aa),
-        (14, 0x0000cccc0000cccc),
-        (28, 0x00000000f0f0f0f0),
-    ] {
-        let swap = (x ^ (x >> shift)) & mask;
-        x ^= swap ^ (swap << shift);
-    }
-    x
-}
-
-fn order_rows(b: u64) -> u64 {
-    let mut rows = b.to_le_bytes();
-    rows.sort_unstable_by_key(|&row| (row.count_ones(), row));
-    u64::from_le_bytes(rows)
-}
 
 fn key(board: u64) -> u64 {
     let a = order_rows(transpose(order_rows(board)));
@@ -104,14 +87,6 @@ mod tests {
                 mask | (((bits as u64 >> (4 * r)) & 15) << (8 * r))
             });
             assert_eq!(search.winning(padded), g != 0, "position {bits:x}");
-        }
-    }
-    #[test]
-    fn transpose_units() {
-        for r in 0..8 {
-            for c in 0..8 {
-                assert_eq!(transpose(1 << (8 * r + c)), 1 << (8 * c + r));
-            }
         }
     }
 }

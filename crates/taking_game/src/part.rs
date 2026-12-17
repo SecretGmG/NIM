@@ -8,7 +8,7 @@ use std::{
 use crate::{
     Lines, Nodes,
     canon::{self, Class, Shape},
-    grid::Grid,
+    grid::{Grid, Wide},
     symmetry,
 };
 
@@ -31,14 +31,16 @@ pub struct Part(Repr);
 enum Repr {
     Inline([u64; INLINE]),
     Boxed(Box<[u64]>),
-    Grid(Grid),
+    Grid(Grid<u64>),
+    Wide(Grid<Wide>),
 }
 
 /// What parts are compared and hashed by.
 #[derive(PartialEq, Eq, Hash, PartialOrd, Ord)]
 enum Form<'a> {
     Encoded(&'a [u64]),
-    Grid(Grid),
+    Grid(Grid<u64>),
+    Wide(Grid<Wide>),
 }
 
 const INLINE: usize = 3;
@@ -63,13 +65,37 @@ impl Part {
         }
     }
 
-    pub(crate) fn from_grid(grid: Grid) -> Self {
+    pub(crate) fn from_grid(grid: Grid<u64>) -> Self {
         Self(Repr::Grid(grid))
     }
 
-    pub(crate) fn as_grid(&self) -> Option<Grid> {
+    pub(crate) fn from_wide(grid: Grid<Wide>) -> Self {
+        Self(Repr::Wide(grid))
+    }
+
+    /// The grid, if this part is one that fits in 8×8.
+    #[cfg(test)]
+    pub(crate) fn as_grid(&self) -> Option<Grid<u64>> {
         match self.0 {
             Repr::Grid(grid) => Some(grid),
+            _ => None,
+        }
+    }
+
+    /// The grid, if this part is one too large for 8×8.
+    #[cfg(test)]
+    pub(crate) fn as_wide(&self) -> Option<Grid<Wide>> {
+        match self.0 {
+            Repr::Wide(grid) => Some(grid),
+            _ => None,
+        }
+    }
+
+    /// The invariant of a grid part; `None` for other parts.
+    pub(crate) fn grid_invariant(&self) -> Option<u64> {
+        match self.0 {
+            Repr::Grid(grid) => Some(grid.invariant()),
+            Repr::Wide(grid) => Some(grid.invariant()),
             _ => None,
         }
     }
@@ -79,6 +105,7 @@ impl Part {
             Repr::Inline(words) => Form::Encoded(&words[..word_count(words[0])]),
             Repr::Boxed(words) => Form::Encoded(words),
             Repr::Grid(grid) => Form::Grid(*grid),
+            Repr::Wide(grid) => Form::Wide(*grid),
         }
     }
 
@@ -87,6 +114,7 @@ impl Part {
         let words = match self.form() {
             Form::Encoded(words) => words,
             Form::Grid(grid) => return grid.fingerprint(),
+            Form::Wide(grid) => return grid.fingerprint(),
         };
         let length = words.len() as u64;
         let (mut a, mut b) = (
@@ -107,6 +135,7 @@ impl Part {
         match self.form() {
             Form::Encoded(words) => fields(words[0]).0,
             Form::Grid(grid) => grid.shape().lines,
+            Form::Wide(grid) => grid.shape().lines,
         }
     }
 
@@ -115,6 +144,7 @@ impl Part {
         match self.form() {
             Form::Encoded(words) => fields(words[0]).1,
             Form::Grid(grid) => grid.shape().classes.len(),
+            Form::Wide(grid) => grid.shape().classes.len(),
         }
     }
 
@@ -125,6 +155,7 @@ impl Part {
                 .map(|(_, count)| u64::from(count))
                 .sum(),
             Form::Grid(grid) => grid.node_count(),
+            Form::Wide(grid) => grid.node_count(),
         }
     }
 
@@ -156,6 +187,7 @@ impl Part {
                     .collect(),
             },
             Form::Grid(grid) => grid.shape(),
+            Form::Wide(grid) => grid.shape(),
         }
     }
 
@@ -308,17 +340,18 @@ impl impartial::Component for Part {
     }
 
     fn visit_options(&self, visit: &mut dyn FnMut(Vec<Self>) -> ControlFlow<()>) {
-        match self.as_grid() {
-            Some(grid) => grid.visit_options(None, visit),
-            None => canon::visit_options(&self.shape(), None, visit),
+        match self.0 {
+            Repr::Grid(grid) => grid.visit_options(None, visit),
+            Repr::Wide(grid) => grid.visit_options(None, visit),
+            _ => canon::visit_options(&self.shape(), None, visit),
         }
     }
 
     fn invariant(&self) -> Option<u64> {
-        Some(match self.as_grid() {
-            Some(grid) => grid.invariant(),
-            None => canon::shape_invariant(&self.shape()),
-        })
+        Some(
+            self.grid_invariant()
+                .unwrap_or_else(|| canon::shape_invariant(&self.shape())),
+        )
     }
 
     fn visit_options_where(
@@ -326,9 +359,10 @@ impl impartial::Component for Part {
         wanted: &dyn Fn(u64) -> bool,
         visit: &mut dyn FnMut(Vec<Self>) -> ControlFlow<()>,
     ) {
-        match self.as_grid() {
-            Some(grid) => grid.visit_options(Some(wanted), visit),
-            None => canon::visit_options(&self.shape(), Some(wanted), visit),
+        match self.0 {
+            Repr::Grid(grid) => grid.visit_options(Some(wanted), visit),
+            Repr::Wide(grid) => grid.visit_options(Some(wanted), visit),
+            _ => canon::visit_options(&self.shape(), Some(wanted), visit),
         }
     }
 

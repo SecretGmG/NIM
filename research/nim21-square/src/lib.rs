@@ -24,11 +24,18 @@ pub fn moves(board: u64, masks: &[u64]) -> impl Iterator<Item = u64> + '_ {
 /// Exact mex at every labelled position. No symmetry or component reductions.
 pub fn labelled_nimbers(rows: usize, cols: usize) -> Vec<u8> {
     let masks = lines(rows, cols);
-    assert!(rows * cols <= 25);
-    let mut values = vec![0; 1 << (rows * cols)];
+    labelled_nimbers_for_lines(&masks)
+}
+
+/// Exact subset table for a shape with cells labelled by consecutive bits.
+/// Missing cells never reappear, so the table needs no entries for them.
+pub fn labelled_nimbers_for_lines(masks: &[u64]) -> Vec<u8> {
+    let cells = masks.iter().fold(0, |all, mask| all | mask);
+    assert!(cells < 1 << 25 && cells & (cells + 1) == 0);
+    let mut values = vec![0; cells as usize + 1];
     for board in 1..values.len() {
         let mut seen = 0u64;
-        for removed in moves(board as u64, &masks) {
+        for removed in moves(board as u64, masks) {
             seen |= 1 << values[board ^ removed as usize];
         }
         values[board] = seen.trailing_ones() as u8;
@@ -83,6 +90,7 @@ pub fn report_openings(rows: usize, cols: usize, mut value: impl FnMut(u64) -> u
     }
 }
 
-pub mod pairing;
-
+pub mod byte_board;
 pub mod multisets;
+pub mod pairing;
+pub mod scores;

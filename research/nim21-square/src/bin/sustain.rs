@@ -7,54 +7,21 @@
 //! give each score zero. `sustain N 3 4` checks whether scores 3 and 4 can
 //! be kept at zero for the whole game. Run from this directory: it reads
 //! `results/polynomial.txt`.
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::time::Instant;
 
+use nim21_square::byte_board::{sort_fix, widen};
+use nim21_square::scores::{Patterns, parse_polynomials, patterns, score};
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 use taking_game::{Evaluator, Nodes, Position};
 
-// ----- boards up to 8×8 in a u64, row r in byte r -----
 fn mix(mut x: u64) -> u64 {
     x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
     x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
     x ^ (x >> 31)
-}
-
-fn transpose(mut x: u64) -> u64 {
-    for (shift, mask) in [
-        (7, 0x00aa00aa00aa00aa),
-        (14, 0x0000cccc0000cccc),
-        (28, 0x00000000f0f0f0f0),
-    ] {
-        let swap = (x ^ (x >> shift)) & mask;
-        x ^= swap ^ (swap << shift);
-    }
-    x
-}
-
-fn order_rows(b: u64) -> u64 {
-    let mut rows = b.to_le_bytes();
-    rows.sort_unstable_by_key(|&row| (row.count_ones(), row));
-    u64::from_le_bytes(rows)
-}
-
-/// Sort rows and columns to a fixed point, from both orientations. Equal
-/// keys mean equivalent boards; equivalent boards may get different keys.
-fn sort_fix(board: u64) -> u64 {
-    let fix = |mut b: u64| {
-        for _ in 0..16 {
-            let next = transpose(order_rows(transpose(order_rows(b))));
-            if next == b {
-                break;
-            }
-            b = next;
-        }
-        b
-    };
-    fix(board).min(fix(transpose(board)))
 }
 
 const SHARDS: usize = 512;
@@ -77,106 +44,6 @@ impl<V: Copy> Memo<V> {
     }
 }
 
-// ----- scores, ported from polynomial_audit.rs -----
-type Patterns = HashMap<(usize, usize), Vec<(u32, u8)>>;
-
-fn next_permutation(p: &mut [usize; 5]) -> bool {
-    let Some(i) = (0..4).rev().find(|&i| p[i] < p[i + 1]) else {
-        return false;
-    };
-    let j = (i + 1..5).rev().find(|&j| p[i] < p[j]).unwrap();
-    p.swap(i, j);
-    p[i + 1..].reverse();
-    true
-}
-fn orbit(b: u32) -> HashSet<u32> {
-    let cells: Vec<_> = (0..25)
-        .filter(|i| b >> i & 1 == 1)
-        .map(|i| (i / 5, i % 5))
-        .collect();
-    let mut set = HashSet::new();
-    let mut rows = [0, 1, 2, 3, 4];
-    loop {
-        let mut cols = [0, 1, 2, 3, 4];
-        loop {
-            let (mut a, mut t) = (0u32, 0u32);
-            for &(r, c) in &cells {
-                a |= 1 << (5 * rows[r] + cols[c]);
-                t |= 1 << (5 * cols[c] + rows[r]);
-            }
-            set.insert(a);
-            set.insert(t);
-            if !next_permutation(&mut cols) {
-                break;
-            }
-        }
-        if !next_permutation(&mut rows) {
-            break;
-        }
-    }
-    set
-}
-fn patterns(polys: &[Vec<u32>]) -> Patterns {
-    let mut by_size: HashMap<(usize, usize), HashMap<u32, u8>> = HashMap::new();
-    for (j, terms) in polys.iter().enumerate() {
-        for &m in terms {
-            for copy in orbit(m) {
-                let rows: Vec<_> = (0..5).filter(|&r| (copy >> (5 * r)) & 31 != 0).collect();
-                let cols: Vec<_> = (0..5).filter(|&c| (copy >> c) & 0x108421 != 0).collect();
-                if rows.iter().copied().ne(0..rows.len()) || cols.iter().copied().ne(0..cols.len())
-                {
-                    continue;
-                }
-                let mask = (0..rows.len())
-                    .fold(0, |b, r| b | (((copy >> (5 * r)) & 31) << (r * cols.len())));
-                *by_size
-                    .entry((rows.len(), cols.len()))
-                    .or_default()
-                    .entry(mask)
-                    .or_default() |= 1 << j;
-            }
-        }
-    }
-    by_size
-        .into_iter()
-        .map(|(k, v)| (k, v.into_iter().collect()))
-        .collect()
-}
-/// Bit j: parity of score j, for a board of side n given by its holes
-/// (stride n).
-fn score(n: usize, holes: u64, patterns: &Patterns) -> u8 {
-    let mut value = 0;
-    let mut configs: Vec<u32> = Vec::new();
-    for (&(h, w), terms) in patterns {
-        if h > n || w > n {
-            continue;
-        }
-        configs.clear();
-        for rs in (0..1u32 << n).filter(|s| s.count_ones() as usize == h) {
-            for cs in (0..1u32 << n).filter(|s| s.count_ones() as usize == w) {
-                let mut compact = 0;
-                for (i, r) in (0..n).filter(|r| rs >> r & 1 != 0).enumerate() {
-                    for (j, c) in (0..n).filter(|c| cs >> c & 1 != 0).enumerate() {
-                        compact |= (((holes >> (n * r + c)) & 1) as u32) << (w * i + j);
-                    }
-                }
-                configs.push(compact);
-            }
-        }
-        configs.sort_unstable();
-        for run in configs.chunk_by(|a, b| a == b) {
-            if run.len() % 2 == 1 {
-                for &(shape, term) in terms {
-                    if shape & run[0] == 0 {
-                        value ^= term;
-                    }
-                }
-            }
-        }
-    }
-    value
-}
-
 // ----- the game on an n×n board, cells at n*r + c -----
 struct Shared {
     eval: Evaluator,
@@ -197,11 +64,7 @@ struct Game<'a> {
 
 impl Game<'_> {
     fn key(&self, b: u64) -> u64 {
-        let n = self.n;
-        let wide = (0..n).fold(0u64, |w, r| {
-            w | ((b >> (n * r)) & ((1 << n) - 1)) << (8 * r)
-        });
-        sort_fix(wide)
+        sort_fix(widen(b, self.n))
     }
     fn moves(&self, b: u64) -> Vec<(u64, u64)> {
         // Children with their keys, one per key.
@@ -277,27 +140,40 @@ impl Game<'_> {
     }
 }
 
+const USAGE: &str = "usage: sustain N first | sustain N SCORE... (N in 1..=7, SCORE in 1..=5)";
+
+enum Query {
+    First,
+    Scores(Vec<usize>),
+}
+
+fn parse(args: &[String]) -> Result<(usize, Query), String> {
+    let n = args
+        .first()
+        .and_then(|a| a.parse().ok())
+        .filter(|n| (1..=7).contains(n))
+        .ok_or("expected a side N in 1..=7")?;
+    let rest = &args[1..];
+    if rest.first().map(String::as_str) == Some("first") {
+        return Ok((n, Query::First));
+    }
+    let which = rest
+        .iter()
+        .map(|a| a.parse().ok().filter(|j| (1..=5).contains(j)))
+        .collect::<Option<Vec<usize>>>()
+        .ok_or("scores are numbered 1 through 5")?;
+    Ok((n, Query::Scores(which)))
+}
+
 fn main() {
-    let n: usize = std::env::args().nth(1).unwrap().parse().unwrap();
-    let first = std::env::args().nth(2).as_deref() == Some("first");
-    let which: Vec<usize> = if first {
-        vec![]
-    } else {
-        std::env::args()
-            .skip(2)
-            .map(|a| a.parse().unwrap())
-            .collect()
-    };
-    let text = std::fs::read_to_string("results/polynomial.txt").unwrap();
-    let polys: Vec<Vec<u32>> = text
-        .lines()
-        .filter_map(|l| l.split_once("hex: "))
-        .map(|(_, t)| {
-            t.split_whitespace()
-                .map(|m| u32::from_str_radix(m, 16).unwrap())
-                .collect()
-        })
-        .collect();
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let (n, query) = parse(&args).unwrap_or_else(|e| {
+        eprintln!("{e}\n{USAGE}");
+        std::process::exit(2)
+    });
+    let text = std::fs::read_to_string("results/polynomial.txt")
+        .expect("run from research/nim21-square: cannot read results/polynomial.txt");
+    let polys = parse_polynomials(&text);
     assert_eq!(polys.len(), 5);
     let patterns = patterns(&polys);
     let full = (1u64 << (n * n)) - 1;
@@ -310,63 +186,44 @@ fn main() {
         p: Memo::new(),
         scores: Memo::new(),
     };
-    if first {
-        // For each opening (k cells of row 0): winning replies by score parity.
-        let mut lines = Vec::new();
-        for r in 0..n {
-            lines.push(((1u64 << n) - 1) << (n * r));
-        }
-        for c in 0..n {
-            lines.push((0..n).fold(0, |m, r| m | 1 << (n * r + c)));
-        }
-        let game = Game {
-            n,
-            lines,
-            shared: &shared,
-            patterns: patterns.clone(),
-            which: 0,
-            good: Memo::new(),
-            reply: Memo::new(),
-            fail_depth: AtomicUsize::new(usize::MAX),
-        };
-        for k in 1..=n {
-            let x = full & !((1u64 << k) - 1);
-            let mut zero = [0usize; 5];
-            let mut wins = 0;
-            for (y, ky) in game.moves(x) {
-                if !game.is_p(y, ky) {
-                    continue;
-                }
-                wins += 1;
-                let sc = score(n, full ^ y, &patterns);
-                for (j, count) in zero.iter_mut().enumerate() {
-                    if sc >> j & 1 == 0 {
-                        *count += 1;
+    let game = |which: u8| Game {
+        n,
+        lines: nim21_square::lines(n, n),
+        shared: &shared,
+        patterns: patterns.clone(),
+        which,
+        good: Memo::new(),
+        reply: Memo::new(),
+        fail_depth: AtomicUsize::new(usize::MAX),
+    };
+    let which = match query {
+        Query::Scores(which) => which,
+        Query::First => {
+            // For each opening (k cells of row 0): winning replies by score parity.
+            let game = game(0);
+            for k in 1..=n {
+                let x = full & !((1u64 << k) - 1);
+                let mut zero = [0usize; 5];
+                let mut wins = 0;
+                for (y, ky) in game.moves(x) {
+                    if !game.is_p(y, ky) {
+                        continue;
+                    }
+                    wins += 1;
+                    let sc = score(n, full ^ y, &patterns);
+                    for (j, count) in zero.iter_mut().enumerate() {
+                        if sc >> j & 1 == 0 {
+                            *count += 1;
+                        }
                     }
                 }
+                println!("k={k}: {wins} winning reply classes; zero under scores 1..5: {zero:?}");
             }
-            println!("k={k}: {wins} winning reply classes; zero under scores 1..5: {zero:?}");
+            return;
         }
-        return;
-    }
+    };
     for j in which {
-        let mut lines = Vec::new();
-        for r in 0..n {
-            lines.push(((1u64 << n) - 1) << (n * r));
-        }
-        for c in 0..n {
-            lines.push((0..n).fold(0, |m, r| m | 1 << (n * r + c)));
-        }
-        let game = Game {
-            n,
-            lines,
-            shared: &shared,
-            patterns: patterns.clone(),
-            which: 1 << (j - 1),
-            good: Memo::new(),
-            reply: Memo::new(),
-            fail_depth: AtomicUsize::new(usize::MAX),
-        };
+        let game = game(1 << (j - 1));
         let start = Instant::now();
         let kf = game.key(full);
         let ok = game.zero_score(full, kf) && game.is_p(full, kf) && game.good(full, kf, 0);
@@ -383,5 +240,27 @@ fn main() {
                 fd.to_string()
             }
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn command_line() {
+        let parse = |a: &[&str]| parse(&a.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert!(matches!(parse(&["7", "first"]), Ok((7, Query::First))));
+        assert!(matches!(parse(&["5", "1", "5"]), Ok((5, Query::Scores(v))) if v == [1, 5]));
+        for bad in [
+            &[][..],
+            &["8", "1"],
+            &["0"],
+            &["5", "0"],
+            &["5", "6"],
+            &["5", "x"],
+        ] {
+            assert!(parse(bad).is_err(), "{bad:?}");
+        }
     }
 }

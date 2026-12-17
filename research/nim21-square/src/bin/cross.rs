@@ -98,14 +98,25 @@ mod tests {
     #[test]
     fn added_arms_match_direct_labelled_game() {
         let table = Table::new(3);
-        let g = nim21_square::labelled_nimbers(5, 5);
+        // Keep the geometry of the independent 5×5 check, packing its
+        // nine core cells and four possible arm cells into thirteen bits.
+        let labels = [0, 1, 2, 5, 6, 7, 10, 11, 12, 3, 4, 15, 20];
+        let masks: Vec<_> = lines(5, 5)
+            .into_iter()
+            .map(|line| {
+                labels
+                    .iter()
+                    .enumerate()
+                    .fold(0u64, |mask, (i, &cell)| mask | (((line >> cell) & 1) << i))
+            })
+            .collect();
+        let g = nim21_square::labelled_nimbers_for_lines(&masks);
         for b in 0..512 {
-            let core = (0..9).fold(0usize, |a, i| a | (((b >> i) & 1) << (5 * (i / 3) + i % 3)));
             for x in 0..=2 {
                 for y in 0..=2 {
-                    let first = ((1usize << x) - 1) << 3;
-                    let second = (0..y).fold(0usize, |a, r| a | (1 << (5 * (3 + r))));
-                    assert_eq!(table.at(b, x, y), g[core | first | second] == 0);
+                    let first = ((1usize << x) - 1) << 9;
+                    let second = ((1usize << y) - 1) << 11;
+                    assert_eq!(table.at(b, x, y), g[b | first | second] == 0);
                 }
             }
         }

@@ -1,10 +1,11 @@
 //! Background solving.
 //!
-//! Systems state what they would like to know each frame by pushing
-//! [`Query`]s, most important first, into [`Demand`]. [`run_solver`] keeps at
-//! most one query running on a worker thread, cancels it as soon as nobody
-//! wants it any more, and stores answers. All queries share one evaluator,
-//! so its cache makes repeated and related questions cheap.
+//! Each frame the app states what it would like to know as a list of
+//! [`Query`]s, most important first, and passes it to [`Solver::update`].
+//! The solver keeps at most one query running on a worker thread, cancels it
+//! as soon as nobody wants it any more, and keeps every answer. All queries
+//! share one evaluator, so its cache makes repeated and related questions
+//! cheap.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -19,28 +20,30 @@ use taking_game::{Evaluator, Nodes, Position};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Query {
-    /// The nimber of a position and of every move from it.
-    Analyse(Position),
     /// Only the nimber of a position.
     Nimber(Position),
-    /// The move the bot plays in a position.
-    BotMove(Position),
+    /// A winning move of a position, or that there is none. Cheaper than a
+    /// nimber: it only asks which positions are zero.
+    Winning(Position),
+    /// The nimber of a position and of every move from it.
+    Analyse(Position),
 }
 
 impl Query {
     pub fn describe(&self) -> &'static str {
         match self {
-            Query::Analyse(_) => "Analysing the position",
-            Query::Nimber(_) => "Computing nimber",
-            Query::BotMove(_) => "Bot is thinking",
+            Query::Nimber(_) => "Computing the nimber",
+            Query::Winning(_) => "Looking for a winning move",
+            Query::Analyse(_) => "Analysing every move",
         }
     }
 }
 
+/// A finished query's answer, with the position it is about.
 enum Answer {
-    Analysis(Analysis),
-    Nimber(usize),
-    BotMove(Option<Nodes>),
+    Nimber(Position, usize),
+    Winning(Position, Option<Nodes>),
+    Analysis(Position, Analysis),
 }
 
 struct Job {
@@ -50,26 +53,16 @@ struct Job {
     started: Instant,
 }
 
-/// The queries wanted this frame, most important first.
-#[derive(Resource, Default)]
-pub struct Demand(pub Vec<Query>);
-
-impl Demand {
-    pub fn push(&mut self, query: Query) {
-        if !self.0.contains(&query) {
-            self.0.push(query);
-        }
-    }
-}
-
 #[derive(Resource)]
 pub struct Solver {
     evaluator: Arc<Evaluator>,
-    analyses: HashMap<Position, Analysis>,
     nimbers: HashMap<Position, usize>,
-    bot_moves: HashMap<Position, Option<Nodes>>,
+    winning: HashMap<Position, Option<Nodes>>,
+    analyses: HashMap<Position, Analysis>,
     job: Option<Job>,
-    /// Queries the user cancelled; not restarted until resumed.
+    /// The unanswered queries of the last update.
+    wanted: Vec<Query>,
+    /// Queries the user stopped; not restarted while they stay wanted.
     stopped: HashSet<Query>,
     /// The last finished query and how long it took.
     pub last: Option<(&'static str, Duration)>,
@@ -82,10 +75,11 @@ impl Default for Solver {
             std::thread::available_parallelism().map_or(1, |n| n.get().saturating_sub(1).max(1));
         Self {
             evaluator: Arc::new(Evaluator::with_threads(threads)),
-            analyses: HashMap::new(),
             nimbers: HashMap::new(),
-            bot_moves: HashMap::new(),
+            winning: HashMap::new(),
+            analyses: HashMap::new(),
             job: None,
+            wanted: Vec::new(),
             stopped: HashSet::new(),
             last: None,
         }
@@ -107,20 +101,28 @@ impl Solver {
             .or_else(|| self.analyses.get(position).map(|analysis| analysis.nimber))
     }
 
-    /// The bot's move, once known: a winning move if there is one, otherwise
-    /// the smallest move (as [`analysis::bot_move`] chooses).
-    pub fn bot_move(&self, position: &Position) -> Option<Option<Nodes>> {
-        if let Some(&take) = self.bot_moves.get(position) {
+    /// A winning move (`Some(Some(take))`) or that there is none
+    /// (`Some(None)`), once known.
+    pub fn winning(&self, position: &Position) -> Option<Option<Nodes>> {
+        if let Some(&take) = self.winning.get(position) {
             return Some(take);
         }
-        let analysis = self.analyses.get(position)?;
-        Some(analysis.winning_moves().next().or_else(|| {
-            analysis
-                .moves
-                .iter()
-                .map(|&(take, _)| take)
-                .min_by_key(|take| (take.count_ones(), *take))
-        }))
+        if let Some(analysis) = self.analyses.get(position) {
+            return Some(analysis.winning_moves().next());
+        }
+        (self.nimber(position)? == 0).then_some(None)
+    }
+
+    /// A winning move that the evaluator's cache already proves, without
+    /// any new search. Used when the bot is told to move at once.
+    pub fn cached_winning_move(&self, position: &Position) -> Option<Nodes> {
+        if let Some(Some(take)) = self.winning(position) {
+            return Some(take);
+        }
+        position
+            .moves()
+            .into_iter()
+            .find(|&take| self.evaluator.cached_nimber(&position.play(take).parts()) == Some(0))
     }
 
     /// The running query and how long it has been running.
@@ -138,16 +140,16 @@ impl Solver {
         self.stopped.contains(query)
     }
 
-    pub fn has_stopped(&self) -> bool {
-        !self.stopped.is_empty()
+    /// Whether wanted work is waiting because the user stopped it.
+    pub fn is_paused(&self) -> bool {
+        self.job.is_none() && !self.stopped.is_empty()
     }
 
-    /// Cancels the running query and keeps it from restarting.
+    /// Cancels the running query and keeps everything currently wanted
+    /// from starting until it is resumed or no longer wanted.
     pub fn stop(&mut self) {
-        if let Some(job) = self.job.take() {
-            job.cancel.store(true, Ordering::Relaxed);
-            self.stopped.insert(job.query);
-        }
+        self.cancel();
+        self.stopped.extend(self.wanted.iter().cloned());
     }
 
     /// Allows all stopped queries to run again.
@@ -159,10 +161,32 @@ impl Solver {
     pub fn clear_cache(&mut self) {
         self.cancel();
         self.evaluator.clear();
-        self.analyses.clear();
         self.nimbers.clear();
-        self.bot_moves.clear();
+        self.winning.clear();
+        self.analyses.clear();
         self.last = None;
+    }
+
+    /// Collects finished work, then runs the most important of `wanted`
+    /// (most important first) that is neither answered nor stopped.
+    pub fn update(&mut self, wanted: Vec<Query>) {
+        self.poll();
+        self.stopped.retain(|query| wanted.contains(query));
+        self.wanted = wanted
+            .into_iter()
+            .filter(|query| !self.is_answered(query))
+            .collect();
+        let next = self
+            .wanted
+            .iter()
+            .find(|query| !self.stopped.contains(query))
+            .cloned();
+        if self.job.as_ref().map(|job| &job.query) != next.as_ref() {
+            self.cancel();
+            if let Some(query) = next {
+                self.start(query);
+            }
+        }
     }
 
     fn cancel(&mut self) {
@@ -174,9 +198,9 @@ impl Solver {
 
     fn is_answered(&self, query: &Query) -> bool {
         match query {
-            Query::Analyse(position) => self.analyses.contains_key(position),
             Query::Nimber(position) => self.nimber(position).is_some(),
-            Query::BotMove(position) => self.bot_move(position).is_some(),
+            Query::Winning(position) => self.winning(position).is_some(),
+            Query::Analyse(position) => self.analyses.contains_key(position),
         }
     }
 
@@ -187,15 +211,12 @@ impl Solver {
         let handle = std::thread::Builder::new()
             .name("solver".into())
             .spawn(move || match task {
-                Query::Analyse(position) => {
-                    analysis::analyse(&evaluator, &position, &flag).map(Answer::Analysis)
-                }
-                Query::Nimber(position) => {
-                    analysis::nimber(&evaluator, &position, &flag).map(Answer::Nimber)
-                }
-                Query::BotMove(position) => {
-                    analysis::bot_move(&evaluator, &position, &flag).map(Answer::BotMove)
-                }
+                Query::Nimber(position) => analysis::nimber(&evaluator, &position, &flag)
+                    .map(|nimber| Answer::Nimber(position, nimber)),
+                Query::Winning(position) => analysis::winning_move(&evaluator, &position, &flag)
+                    .map(|take| Answer::Winning(position, take)),
+                Query::Analyse(position) => analysis::analyse(&evaluator, &position, &flag)
+                    .map(|analysis| Answer::Analysis(position, analysis)),
             })
             .expect("spawning a solver thread");
         self.job = Some(Job {
@@ -220,17 +241,16 @@ impl Solver {
         match job.handle.join() {
             Ok(Ok(answer)) => {
                 self.last = Some((job.query.describe(), elapsed));
-                match (job.query, answer) {
-                    (Query::Analyse(position), Answer::Analysis(analysis)) => {
-                        self.analyses.insert(position, analysis);
-                    }
-                    (Query::Nimber(position), Answer::Nimber(nimber)) => {
+                match answer {
+                    Answer::Nimber(position, nimber) => {
                         self.nimbers.insert(position, nimber);
                     }
-                    (Query::BotMove(position), Answer::BotMove(take)) => {
-                        self.bot_moves.insert(position, take);
+                    Answer::Winning(position, take) => {
+                        self.winning.insert(position, take);
                     }
-                    _ => unreachable!("answers match their queries"),
+                    Answer::Analysis(position, analysis) => {
+                        self.analyses.insert(position, analysis);
+                    }
                 }
             }
             Ok(Err(Cancelled)) => {}
@@ -242,45 +262,18 @@ impl Solver {
     }
 }
 
-/// Starts, cancels and collects solver jobs according to this frame's demand.
-pub fn run_solver(mut solver: ResMut<Solver>, mut demand: ResMut<Demand>) {
-    solver.poll();
-    solver.stopped.retain(|query| demand.0.contains(query));
-    let wanted: Vec<Query> = demand
-        .0
-        .drain(..)
-        .filter(|query| !solver.is_answered(query) && !solver.is_stopped(query))
-        .collect();
-    if solver
-        .job
-        .as_ref()
-        .is_some_and(|job| !wanted.contains(&job.query))
-    {
-        solver.cancel();
-    }
-    if solver.job.is_none()
-        && let Some(query) = wanted.into_iter().next()
-    {
-        solver.start(query);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use taking_game::Builder;
 
-    /// Runs each query to completion, one after the other.
-    fn settle(solver: &mut Solver, queries: Vec<Query>) {
-        for query in queries {
-            if !solver.is_answered(&query) {
-                solver.start(query.clone());
-                while solver.job.is_some() {
-                    std::thread::sleep(Duration::from_millis(2));
-                    solver.poll();
-                }
-            }
-            assert!(solver.is_answered(&query), "{query:?}");
+    /// Updates with `wanted` until all of it is answered.
+    fn settle(solver: &mut Solver, wanted: Vec<Query>) {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while wanted.iter().any(|query| !solver.is_answered(query)) {
+            assert!(Instant::now() < deadline, "solver timed out");
+            solver.update(wanted.clone());
+            std::thread::sleep(Duration::from_millis(1));
         }
     }
 
@@ -294,47 +287,68 @@ mod tests {
             vec![
                 Query::Analyse(heaps.clone()),
                 Query::Nimber(rect.clone()),
-                Query::BotMove(rect.clone()),
+                Query::Winning(rect.clone()),
             ],
         );
         assert_eq!(solver.nimber(&heaps), Some(3 ^ 5));
         assert_eq!(solver.analysis(&heaps).unwrap().winning_moves().count(), 1);
         assert_eq!(solver.nimber(&rect), Some(0));
-        assert_eq!(
-            solver.bot_move(&rect).unwrap().map(u128::count_ones),
-            Some(1)
-        );
-        // A bot move can also be read off an analysis.
-        let take = solver.bot_move(&heaps).unwrap().unwrap();
+        assert_eq!(solver.winning(&rect), Some(None));
+        // A winning move can also be read off an analysis, and is then cached.
+        let take = solver.winning(&heaps).unwrap().unwrap();
+        assert_eq!(solver.cached_winning_move(&heaps), Some(take));
         settle(&mut solver, vec![Query::Nimber(heaps.play(take))]);
         assert_eq!(solver.nimber(&heaps.play(take)), Some(0));
+        // Nothing left to do.
+        solver.update(vec![Query::Nimber(rect)]);
+        assert!(solver.running().is_none());
     }
 
     #[test]
-    fn stopping_cancels_and_suppresses() {
+    fn the_most_important_unanswered_query_runs() {
         let mut solver = Solver::default();
         let big = Builder::rect(6, 7).build();
-        let query = Query::Nimber(big);
-        solver.start(query.clone());
-        solver.stop();
-        assert!(solver.running().is_none());
-        assert!(solver.is_stopped(&query));
-        let mut demand = Demand(vec![query.clone()]);
-        run_solver_once(&mut solver, &mut demand);
-        assert!(solver.running().is_none());
-        solver.resume();
-        let mut demand = Demand(vec![query]);
-        run_solver_once(&mut solver, &mut demand);
-        assert!(solver.running().is_some());
-        solver.clear_cache();
+        let other = Builder::rect(5, 7).build();
+        solver.update(vec![
+            Query::Nimber(big.clone()),
+            Query::Nimber(other.clone()),
+        ]);
+        assert_eq!(solver.running().unwrap().0, &Query::Nimber(big.clone()));
+        // A more important query preempts it.
+        solver.update(vec![
+            Query::Nimber(other.clone()),
+            Query::Nimber(big.clone()),
+        ]);
+        assert_eq!(solver.running().unwrap().0, &Query::Nimber(other));
+        // Nobody wants anything: the job is cancelled.
+        solver.update(Vec::new());
         assert!(solver.running().is_none());
     }
 
-    fn run_solver_once(solver: &mut Solver, demand: &mut Demand) {
-        let mut world = World::new();
-        world.insert_resource(std::mem::take(solver));
-        world.insert_resource(std::mem::take(demand));
-        world.run_system_cached(run_solver).unwrap();
-        *solver = world.remove_resource().unwrap();
+    #[test]
+    fn stopping_pauses_everything_wanted_until_resumed() {
+        let mut solver = Solver::default();
+        let big = Builder::rect(6, 7).build();
+        let wanted = vec![Query::Nimber(big.clone()), Query::Analyse(big.clone())];
+        solver.update(wanted.clone());
+        assert!(solver.running().is_some());
+        solver.stop();
+        assert!(solver.running().is_none());
+        solver.update(wanted.clone());
+        // Neither the stopped query nor the next one starts.
+        assert!(solver.running().is_none());
+        assert!(solver.is_paused());
+        assert!(solver.is_stopped(&Query::Analyse(big.clone())));
+        solver.resume();
+        solver.update(wanted.clone());
+        assert!(solver.running().is_some());
+        solver.stop();
+        // Once no longer wanted, a stopped query is forgotten.
+        solver.update(Vec::new());
+        assert!(!solver.is_paused());
+        solver.update(wanted);
+        assert!(solver.running().is_some());
+        solver.clear_cache();
+        assert!(solver.running().is_none());
     }
 }

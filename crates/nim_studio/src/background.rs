@@ -1,4 +1,12 @@
-//! Cache the visible complex plane in a persistent GPU texture.
+//! Animated backgrounds computed on the GPU from the board's nodes.
+//!
+//! The nodes in play are the roots of a polynomial. *Newton basins* colours
+//! each point by the root Newton's method converges to from there, with the
+//! roots slowly orbiting their nodes; *potential contours* draws level sets
+//! of an electrostatic potential, drifting outwards. A compute shader writes
+//! the field for the visible part of the plane into a persistent texture
+//! whenever the view or the roots change, and a material samples it behind
+//! the board.
 use bevy::{
     asset::{RenderAssetUsages, load_internal_asset, uuid_handle},
     core_pipeline::schedule::camera_driver,
@@ -19,10 +27,7 @@ use bevy::{
     window::PrimaryWindow,
 };
 
-use crate::{
-    play::CurrentGame,
-    state::{CurrentBoard, Mode},
-};
+use crate::studio::Studio;
 
 #[derive(Resource, Default, Clone, Copy, PartialEq, Eq)]
 pub enum Background {
@@ -59,7 +64,12 @@ impl Plugin for BackgroundPlugin {
             .init_resource::<Background>()
             .add_plugins(ExtractResourcePlugin::<Field>::default())
             .add_systems(Startup, setup)
-            .add_systems(PostUpdate, refresh.before(TransformSystems::Propagate));
+            .add_systems(
+                PostUpdate,
+                refresh
+                    .after(crate::view::sync_camera)
+                    .before(TransformSystems::Propagate),
+            );
         app.sub_app_mut(RenderApp)
             .add_systems(RenderStartup, init_pipeline)
             .add_systems(RenderGraph, shade.before(camera_driver));
@@ -124,18 +134,25 @@ fn setup(
     });
 }
 
-// Use a smaller region of the same texture for expensive high-degree fields.
-fn resolution(style: Background, count: u32) -> UVec2 {
+/// The part of the texture to compute: the window's aspect ratio within the
+/// texture, shrunk for expensive high-degree fields to keep frames fast.
+fn resolution(style: Background, count: u32, aspect: f32) -> UVec2 {
     let budget = if style == Background::Newton {
         8_000_000.
     } else {
         64_000_000.
     };
-    let ratio = budget / (SIZE.x * SIZE.y) as f32 / count.max(1) as f32;
-    (SIZE.as_vec2() * ratio.sqrt().min(1.))
+    let full = SIZE.as_vec2();
+    let fitted = if aspect >= full.x / full.y {
+        Vec2::new(full.x, full.x / aspect)
+    } else {
+        Vec2::new(full.y * aspect, full.y)
+    };
+    let ratio = budget / (fitted.x * fitted.y) / count.max(1) as f32;
+    (fitted * ratio.sqrt().min(1.))
         .round()
         .as_uvec2()
-        .max(UVec2::ONE)
+        .clamp(UVec2::ONE, SIZE)
 }
 
 type Backdrop<'a> = (
@@ -160,9 +177,7 @@ fn refresh(
     backdrop: Single<Backdrop, Without<Camera2d>>,
     mut waves: ResMut<Assets<Waves>>,
     window: Single<&Window, With<PrimaryWindow>>,
-    board: Res<CurrentBoard>,
-    mode: Res<State<Mode>>,
-    game: Res<CurrentGame>,
+    studio: Res<Studio>,
     style: Res<Background>,
     time: Res<Time>,
 ) {
@@ -174,10 +189,11 @@ fn refresh(
     // Cap idle fractal updates at 30 Hz. Edits and camera changes still
     // reach the GPU on the next frame.
     let seconds = (time.elapsed_secs() * 30.).floor() / 30.;
-    let roots: Vec<_> = board
+    let roots: Vec<_> = studio
+        .board()
         .nodes()
         .iter()
-        .filter(|n| *mode.get() == Mode::Edit || !game.is_taken(n.id))
+        .filter(|n| studio.is_live(n.id))
         .map(|n| root_position(*style, n.pos, n.id.0, seconds))
         .collect();
     if *style == Background::Plain || roots.is_empty() || size.min_element() <= 0. {
@@ -189,7 +205,7 @@ fn refresh(
     let params = Params {
         centre: camera.translation.truncate(),
         size,
-        resolution: resolution(*style, count),
+        resolution: resolution(*style, count, size.x / size.y),
         style: *style as u32,
         count,
         roots,
@@ -290,15 +306,22 @@ mod tests {
     fn dispatch_fits_the_persistent_texture() {
         for style in Background::ALL {
             for count in [1, 12, 128, 4096] {
-                let size = resolution(style, count);
-                assert!(size.cmpgt(UVec2::ZERO).all());
-                assert!(size.cmple(SIZE).all());
+                for aspect in [0.2, 1.0, 1.6, 5.0] {
+                    let size = resolution(style, count, aspect);
+                    assert!(size.cmpgt(UVec2::ZERO).all());
+                    assert!(size.cmple(SIZE).all());
+                }
             }
         }
         assert!(
-            resolution(Background::Newton, 128)
-                .cmplt(resolution(Background::Newton, 12))
+            resolution(Background::Newton, 128, 1.5)
+                .cmplt(resolution(Background::Newton, 12, 1.5))
                 .all()
         );
+        // Pixels stay square: the computed region has the window's shape.
+        for aspect in [0.5, 1.0, 1.6, 3.0] {
+            let size = resolution(Background::Contours, 1, aspect).as_vec2();
+            assert!((size.x / size.y - aspect).abs() < 0.01, "{aspect}: {size}");
+        }
     }
 }

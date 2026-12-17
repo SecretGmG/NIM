@@ -1,26 +1,36 @@
 //! NIM Studio: draw taking games, play them against a friend or a bot, and
 //! analyse them with the solver from `taking_game`.
+//!
+//! The app state lives in one [`Studio`] resource of plain data. Each frame,
+//! the egui pass ([`ui`]) draws the side panel and the board and turns input
+//! into commands on it; [`tick`] lets the bot move and hands the solver what
+//! to work on; the camera follows the [`View`] so the GPU background lines up
+//! with the board.
 
 // Bevy systems receive everything they touch as parameters.
 #![allow(clippy::too_many_arguments)]
 
 mod background;
-mod camera;
-mod editor;
+mod canvas;
+mod gesture;
 mod model;
-mod play;
+mod panel;
 mod presets;
-mod render;
 mod solver;
-mod state;
+mod studio;
 mod ui;
+mod view;
+
+use std::time::Duration;
 
 use bevy::prelude::*;
-use bevy_egui::EguiPlugin;
+use bevy::winit::{UpdateMode, WinitSettings};
+use bevy_egui::{EguiPlugin, EguiPostUpdateSet};
 
-use crate::presets::Preset;
-use crate::solver::{Demand, Solver};
-use crate::state::{CurrentBoard, Feedback, Mode, Selection};
+use crate::background::Background;
+use crate::solver::Solver;
+use crate::studio::Studio;
+use crate::view::View;
 
 fn main() {
     App::new()
@@ -33,25 +43,58 @@ fn main() {
             ..default()
         }))
         .add_plugins(EguiPlugin::default())
-        .init_state::<Mode>()
-        .insert_resource(CurrentBoard(Preset::Rect(3, 4).board()))
-        .init_resource::<Selection>()
-        .init_resource::<Feedback>()
+        .insert_resource(ClearColor(Color::srgb_u8(12, 17, 27)))
+        .init_resource::<Studio>()
         .init_resource::<Solver>()
-        .init_resource::<Demand>()
-        .add_plugins((
-            camera::CameraPlugin,
-            background::BackgroundPlugin,
-            editor::EditorPlugin,
-            play::PlayPlugin,
-            render::RenderPlugin,
-            ui::UiPlugin,
-        ))
+        .init_resource::<View>()
+        .add_plugins((background::BackgroundPlugin, ui::UiPlugin))
+        .add_systems(Startup, |mut commands: Commands| {
+            commands.spawn(Camera2d);
+        })
+        .add_systems(Update, (tick, pace).chain())
         .add_systems(
-            Update,
-            (play::demand, solver::run_solver)
-                .chain()
-                .after(play::PositionSystems),
+            PostUpdate,
+            view::sync_camera
+                .after(EguiPostUpdateSet::EndPass)
+                .before(TransformSystems::Propagate),
         )
         .run();
+}
+
+/// Lets the bot move and keeps the solver on what is wanted now.
+fn tick(mut studio: ResMut<Studio>, mut solver: ResMut<Solver>, time: Res<Time>) {
+    studio.set_clock(time.elapsed_secs_f64());
+    studio.bot_step(&solver);
+    solver.update(studio.demand());
+}
+
+/// Redraws continuously only while something moves on its own; otherwise
+/// waits for input, so an idle studio costs next to nothing.
+fn pace(
+    mut winit: ResMut<WinitSettings>,
+    studio: Res<Studio>,
+    solver: Res<Solver>,
+    background: Res<Background>,
+) {
+    let active = *background != Background::Plain
+        || solver.running().is_some()
+        || studio.is_bot_turn()
+        || studio.notice().is_some()
+        || studio.is_hinting();
+    let settings = if active {
+        WinitSettings {
+            focused_mode: UpdateMode::Continuous,
+            unfocused_mode: UpdateMode::reactive(Duration::from_millis(33)),
+        }
+    } else {
+        WinitSettings {
+            focused_mode: UpdateMode::reactive(Duration::from_millis(500)),
+            unfocused_mode: UpdateMode::reactive_low_power(Duration::from_secs(1)),
+        }
+    };
+    if winit.focused_mode != settings.focused_mode
+        || winit.unfocused_mode != settings.unfocused_mode
+    {
+        *winit = settings;
+    }
 }

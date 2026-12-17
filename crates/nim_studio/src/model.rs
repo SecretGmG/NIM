@@ -5,12 +5,21 @@
 //! to a [`taking_game::Position`] for the solver through [`Indexed`], which
 //! maps the live nodes to compact bit indices.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use bevy::math::Vec2;
 use serde::{Deserialize, Serialize};
 use taking_game::{MAX_NODES, Nodes, Position, nodes_iter};
+
+/// A process-wide unique revision number. A value carries the revision of its
+/// last mutation, so equal revisions mean equal contents, even after undo
+/// restores an older snapshot.
+fn fresh_revision() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
 
 /// A stable node identifier; survives deleting other nodes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -56,14 +65,32 @@ impl fmt::Display for LineError {
 }
 
 /// Positioned nodes and the lines through them.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default)]
 pub struct Board {
     nodes: Vec<Node>,
     lines: Vec<Line>,
     next_id: u32,
+    /// Changes whenever nodes or lines are added or removed (not moved).
+    topology: u64,
+}
+
+impl PartialEq for Board {
+    fn eq(&self, other: &Self) -> bool {
+        self.nodes == other.nodes && self.lines == other.lines
+    }
 }
 
 impl Board {
+    /// Identifies the board's nodes and lines: boards with the same topology
+    /// revision have the same game, wherever their nodes are drawn.
+    pub fn topology(&self) -> u64 {
+        self.topology
+    }
+
+    fn touch(&mut self) {
+        self.topology = fresh_revision();
+    }
+
     pub fn nodes(&self) -> &[Node] {
         &self.nodes
     }
@@ -88,6 +115,7 @@ impl Board {
         let id = NodeId(self.next_id);
         self.next_id += 1;
         self.nodes.push(Node { id, pos });
+        self.touch();
         id
     }
 
@@ -117,12 +145,14 @@ impl Board {
             return Err(LineError::Duplicate);
         }
         self.lines.push(Line { nodes });
+        self.touch();
         Ok(self.lines.len() - 1)
     }
 
     pub fn remove_line(&mut self, index: usize) {
         if index < self.lines.len() {
             self.lines.remove(index);
+            self.touch();
         }
     }
 
@@ -139,26 +169,31 @@ impl Board {
             }
         }
         self.lines = kept;
+        self.touch();
     }
 
-    /// The node whose disc of `radius` around it contains `pos`, preferring
-    /// the closest.
-    pub fn node_at(&self, pos: Vec2, radius: f32) -> Option<NodeId> {
+    /// The node accepted by `live` whose disc of `radius` contains `pos`,
+    /// preferring the closest.
+    pub fn node_at(&self, pos: Vec2, radius: f32, live: impl Fn(NodeId) -> bool) -> Option<NodeId> {
         self.nodes
             .iter()
+            .filter(|node| live(node.id))
             .map(|node| (node.pos.distance_squared(pos), node.id))
             .filter(|&(d2, _)| d2 <= radius * radius)
             .min_by(|a, b| a.0.total_cmp(&b.0))
             .map(|(_, id)| id)
     }
 
-    /// The line drawn closest to `pos`, within `tolerance`. With `live`,
-    /// only live nodes count (as in play, where taken nodes vanish).
+    /// The line drawn closest to `pos`, within `tolerance`. Only `live`
+    /// nodes count (as in play, where taken nodes vanish). With `interior`,
+    /// the inside of a two-dimensional line counts as on it; otherwise only
+    /// its outline does, leaving room to add nodes inside.
     pub fn line_at(
         &self,
         pos: Vec2,
         tolerance: f32,
         live: impl Fn(NodeId) -> bool,
+        interior: bool,
     ) -> Option<usize> {
         self.lines
             .iter()
@@ -166,7 +201,11 @@ impl Board {
             .filter_map(|(i, line)| {
                 let points: Vec<Vec2> = self.line_points(line, &live);
                 let shape = LineShape::of(&points)?;
-                let d = shape.distance(pos);
+                let d = if interior {
+                    shape.distance(pos)
+                } else {
+                    shape.outline_distance(pos)
+                };
                 (d <= tolerance).then_some((d, i))
             })
             .min_by(|a, b| a.0.total_cmp(&b.0))
@@ -188,6 +227,16 @@ impl Board {
         Some(self.nodes.iter().fold((first, first), |(min, max), node| {
             (min.min(node.pos), max.max(node.pos))
         }))
+    }
+
+    /// The nodes accepted by `live` inside the rectangle spanned by `a` and `b`.
+    pub fn nodes_in_rect(&self, a: Vec2, b: Vec2, live: impl Fn(NodeId) -> bool) -> Vec<NodeId> {
+        let (min, max) = (a.min(b), a.max(b));
+        self.nodes
+            .iter()
+            .filter(|node| live(node.id) && node.pos.cmpge(min).all() && node.pos.cmple(max).all())
+            .map(|node| node.id)
+            .collect()
     }
 
     /// All lines containing the whole selection, including overlapping lines.
@@ -367,14 +416,29 @@ impl Player {
 }
 
 /// The moves played on a board, with redo.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default)]
 pub struct Game {
     history: Vec<Vec<NodeId>>,
     undone: Vec<Vec<NodeId>>,
     taken: HashSet<NodeId>,
+    /// Changes whenever the taken nodes change.
+    revision: u64,
 }
 
+impl PartialEq for Game {
+    fn eq(&self, other: &Self) -> bool {
+        self.history == other.history && self.undone == other.undone
+    }
+}
+
+impl Eq for Game {}
+
 impl Game {
+    /// Identifies the set of taken nodes, like [`Board::topology`].
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
     pub fn is_taken(&self, id: NodeId) -> bool {
         self.taken.contains(&id)
     }
@@ -411,6 +475,7 @@ impl Game {
         self.taken.extend(&take);
         self.history.push(take);
         self.undone.clear();
+        self.revision = fresh_revision();
         Ok(())
     }
 
@@ -430,6 +495,7 @@ impl Game {
             self.taken.remove(id);
         }
         self.undone.push(take);
+        self.revision = fresh_revision();
         true
     }
 
@@ -439,8 +505,50 @@ impl Game {
         };
         self.taken.extend(&take);
         self.history.push(take);
+        self.revision = fresh_revision();
         true
     }
+}
+
+/// The classes of interchangeable nodes of `position`: nodes on exactly the
+/// same lines ("twins").
+///
+/// The solver reports one move per class of equivalent moves, since taking
+/// some number of twins is the same move whichever ones are taken.
+pub fn twin_classes(position: &Position) -> Vec<Nodes> {
+    let mut classes: HashMap<Vec<usize>, Nodes> = HashMap::new();
+    for node in nodes_iter(position.nodes()) {
+        let lines = position
+            .lines()
+            .iter()
+            .enumerate()
+            .filter(|(_, line)| *line >> node & 1 == 1)
+            .map(|(i, _)| i)
+            .collect();
+        *classes.entry(lines).or_default() |= 1 << node;
+    }
+    classes.into_values().collect()
+}
+
+/// The move equivalent to `take` that shares the most nodes with `prefer`,
+/// found by swapping twins (see [`twin_classes`]).
+pub fn align_move(classes: &[Nodes], take: Nodes, prefer: Nodes) -> Nodes {
+    let mut aligned: Nodes = 0;
+    for &class in classes {
+        let mut count = (take & class).count_ones();
+        // Preferred nodes first, then the move's own, then the rest.
+        for pool in [
+            class & prefer,
+            class & take & !prefer,
+            class & !take & !prefer,
+        ] {
+            for node in nodes_iter(pool).take(count as usize) {
+                aligned |= 1 << node;
+                count -= 1;
+            }
+        }
+    }
+    aligned
 }
 
 /// How a line is drawn through its node positions.
@@ -485,6 +593,11 @@ impl LineShape {
         {
             return 0.0;
         }
+        self.outline_distance(pos)
+    }
+
+    /// The distance from `pos` to the drawn path or outline.
+    pub fn outline_distance(&self, pos: Vec2) -> f32 {
         self.segments()
             .into_iter()
             .map(|(a, b)| segment_distance(pos, a, b))
@@ -810,5 +923,82 @@ mod tests {
             loaded.indexed(|_| true).unwrap().position,
             Position::new([nodes_from([0, 1]), nodes_from([2])])
         );
+    }
+    #[test]
+    fn revisions_identify_contents_across_undo() {
+        let mut board = Board::default();
+        let ids = row(&mut board, 2);
+        let before = board.clone();
+        board.move_node(ids[0], Vec2::new(5.0, 5.0));
+        assert_eq!(board.topology(), before.topology(), "moving keeps the game");
+        board.add_line(ids.clone()).unwrap();
+        assert_ne!(board.topology(), before.topology());
+        // Restoring a snapshot restores its revision; a new edit never
+        // reuses an old one.
+        let edited = board.topology();
+        board = before.clone();
+        board.add_node(Vec2::ZERO);
+        assert!(![before.topology(), edited].contains(&board.topology()));
+
+        let mut game = Game::default();
+        let start = game.revision();
+        game.play(&board, &[ids[0]]).unwrap();
+        let played = game.revision();
+        game.undo();
+        assert!(![start, played].contains(&game.revision()));
+        assert_eq!(
+            game,
+            Game {
+                undone: vec![vec![ids[0]]],
+                ..Game::default()
+            }
+        );
+    }
+
+    #[test]
+    fn hits_respect_live_nodes_and_line_interiors() {
+        let mut board = Board::default();
+        let ids: Vec<NodeId> = [(0.0, 0.0), (100.0, 0.0), (50.0, 100.0), (2.0, 0.0)]
+            .into_iter()
+            .map(|(x, y)| board.add_node(Vec2::new(x, y)))
+            .collect();
+        board.add_line(ids[..3].iter().copied()).unwrap();
+        // The closest live node wins, skipping taken ones.
+        assert_eq!(
+            board.node_at(Vec2::new(1.5, 0.0), 10.0, |_| true),
+            Some(ids[3])
+        );
+        assert_eq!(
+            board.node_at(Vec2::new(1.5, 0.0), 10.0, |id| id != ids[3]),
+            Some(ids[0])
+        );
+        let inside = Vec2::new(50.0, 40.0);
+        assert_eq!(board.line_at(inside, 3.0, |_| true, true), Some(0));
+        assert_eq!(board.line_at(inside, 3.0, |_| true, false), None);
+        assert_eq!(
+            board.line_at(Vec2::new(50.0, 1.0), 3.0, |_| true, false),
+            Some(0)
+        );
+        // Without its third node the line is a segment, with no inside.
+        assert_eq!(board.line_at(inside, 3.0, |id| id != ids[2], true), None);
+        assert_eq!(
+            board.nodes_in_rect(Vec2::new(120.0, 10.0), Vec2::new(-1.0, -1.0), |_| true),
+            vec![ids[0], ids[1], ids[3]]
+        );
+    }
+
+    #[test]
+    fn aligned_moves_are_equivalent_and_prefer_the_selection() {
+        // A heap of three (nodes 0-2), and nodes 3 and 4 on a line with 2.
+        let position = Position::from_lines([vec![0, 1, 2], vec![2, 3, 4]]);
+        let mut classes = twin_classes(&position);
+        classes.sort_unstable();
+        assert_eq!(classes, vec![0b00011, 0b00100, 0b11000]);
+        // Taking one twin of {0, 1}: whichever the player picked.
+        assert_eq!(align_move(&classes, 0b00001, 0b00010), 0b00010);
+        assert_eq!(align_move(&classes, 0b00001, 0), 0b00001);
+        // Counts per class are kept, so the move stays equivalent.
+        assert_eq!(align_move(&classes, 0b01100, 0b10000), 0b10100);
+        assert_eq!(align_move(&classes, 0b00111, 0b11000), 0b00111);
     }
 }

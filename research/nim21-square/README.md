@@ -56,4 +56,4 @@ A Lean project proves the pairing principle, every even square, 3×3 and 5×5. I
 - [Save and resume the 7×9 search](EDGE.md). The [RAM and disk experiments](EDGE-MEMORY.md) compare recomputation with disk spill under hard memory limits.
 - [Reproduce the computations and inspect the failed strategies](RESEARCH.md).
 
-The main programs use stable Rust and need no external crates. The 7×7 programs in [SEVEN.md](SEVEN.md) use the workspace solver. From this directory, run `cargo run --release --bin distance` for the 3×3 and 5×5 tables.
+The programs use stable Rust and the crates pinned in the workspace lockfile. Several of them, including the 7×7 programs in [SEVEN.md](SEVEN.md), use the workspace solver `taking_game`. From this directory, run `cargo run --release --bin distance` for the 3×3 and 5×5 tables.
