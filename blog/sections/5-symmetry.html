@@ -1,0 +1,62 @@
+<section id="symmetry">
+  <h2><span class="tile">5</span> Mirror strategies</h2>
+
+  <p>Take two heaps of three dots each, with you to move. Whatever you take from one heap, I take the same number from the other, so that after each of my moves the two heaps are equal again. I therefore always have an answer, and the last dot is mine. This is the rule from <a href="#theory">section 2</a> that equal pieces cancel, played out move by move.</p>
+
+  <p>The same strategy of copying works on a single connected board, provided the board has the right kind of symmetry. In the figure below the bot copies you, and you are welcome to move first and try to beat it.</p>
+
+  <figure class="fig" id="fig-copycat">
+    <div data-figure="copycat"></div>
+    <figcaption>Dots with the same number are partners. The bot answers every move by taking the partners of the dots you took, and in this way it always takes the last dot.</figcaption>
+  </figure>
+
+  <h3>The right kind of symmetry</h3>
+
+  <p>The bot uses a <em>pairing</em> of the dots. This is a map \( \sigma \) that sends every dot \( v \) to a partner \( \sigma(v) \) in such a way that the partner of the partner is the dot itself, \( \sigma(\sigma(v)) = v \). For a set \( S \) of dots, write \( \sigma(S) \) for the set of partners of the dots in \( S \). Copying works when the pairing has two properties:</p>
+  <ol>
+    <li>it maps lines to lines, which means that for every line \( L \) the set \( \sigma(L) \) is again a line of the board, called the <em>image</em> of \( L \);</li>
+    <li>no line meets its own image, \( L \cap \sigma(L) = \emptyset \) for every line \( L \).</li>
+  </ol>
+  <p>The second property implies that no dot is its own partner, because a dot \( v \) lies on some line \( L \), its partner lies on \( \sigma(L) \), and these two lines have no dot in common.</p>
+
+  <p><strong>Claim.</strong> A board with such a pairing has nimber <span class="nimber">∗0</span>.</p>
+
+  <p>To see this, call a position <em>symmetric</em> if it contains the partner of every dot it contains. The full board is symmetric. Suppose that the position is symmetric and the first player takes a set \( S \) of dots from a line \( L \). The partners \( \sigma(S) \) lie on the line \( \sigma(L) \) by the first property. They are all still on the board: they were there before the move because the position was symmetric, and the move did not take any of them because \( S \subseteq L \) and \( L \cap \sigma(L) = \emptyset \). The second player can therefore take \( \sigma(S) \) in one move, after which the position is symmetric again. So the second player always has an answer, and since every move takes a dot, the game has to end, which can only happen with the first player unable to move.</p>
+
+  <p>The second property is the one that is easily overlooked. On a board of two dots on one line, swapping the two dots is a pairing that maps the line to itself, and the first player wins by taking both dots, which leaves nothing to copy. The 2×3 grid has the same defect on a larger scale. A half turn maps every dot to a dot and every line to a line, but it maps the middle column to itself.</p>
+
+  <figure class="fig" id="fig-broken">
+    <div data-figure="broken"></div>
+    <figcaption>Here you are the one who copies, and the bot moves first. <em>Copy</em> answers with the partners of the dots the bot took. The red rings mark a line that is its own image, and as soon as the bot takes dots from that line the copy is no longer available.</figcaption>
+  </figure>
+
+  <h3>Finding a pairing</h3>
+
+  <p>Before the solver lists the moves of a piece, it looks for a pairing. The number of ways to split \( n \) dots into pairs is \( (n - 1)(n - 3) \cdots 3 \cdot 1 \), which is already 10,395 for twelve dots, so the search is organised to rule out most candidates early.</p>
+
+  <p>To begin with, the search works on classes of twins instead of single dots. Twins are dots that lie on exactly the same lines (<a href="#canon">section 4</a>). A pairing never maps a dot to one of its twins, since the two share a line and that line would then meet its image. It maps each class of twins onto another class of the same size, so it is enough to decide which class goes to which. A heap of ten dots, for instance, is a single class.</p>
+
+  <p>Next come some necessary conditions that cost almost nothing to check. A pairing splits the dots, the lines and the classes into pairs, so each of these numbers has to be even. A pairing is also a symmetry of the board, and the colours that the refinement of <a href="#canon">section 4</a> computes are the same for a dot and its image under any symmetry. Partners therefore have the same colour, and every colour has to occur on an even number of classes and on an even number of lines.</p>
+
+  <p>When all of these tests pass, the solver searches by backtracking. It takes the first class that has no partner yet and tries the possible partners in turn, which are the classes of the same colour that have no partner yet and share no line with it. After each choice it checks the lines through the two classes. Two classes on a common line must have partners on a common line, and once all classes of a line have partners, those partners must form a line. When a check fails, the next candidate is tried, and when no candidates remain, the previous choice is undone. The search gives up after 4,096 attempts. Giving up is harmless, because failing to find a pairing only means that the moves of the piece are searched as usual.</p>
+
+  <figure class="fig" id="fig-finder">
+    <div data-figure="finder"></div>
+    <figcaption>The solver's checks on a few boards. Each board shows either the pairing that was found or the first test that ruled a pairing out. The colours and letters are the colour classes of section 4.</figcaption>
+  </figure>
+
+  <figure class="fig" id="fig-steps">
+    <div data-figure="steps"></div>
+    <figcaption>The search on a hexagon, one step at a time. All six dots receive the same colour, so only the lines restrict the choice. The letters give the order in which the search visits the dots.</figcaption>
+  </figure>
+
+  <h3>Only one direction</h3>
+
+  <p>A pairing proves that the nimber is <span class="nimber">∗0</span>, but the converse does not hold, and many boards with nimber <span class="nimber">∗0</span> have no pairing. The 3×3 grid is an example, since nine dots cannot be split into pairs. The staircase in the figure above has six dots and nimber <span class="nimber">∗0</span>, but its corner is the only dot that lies on both long lines, so no other dot can be its partner. For boards like these the solver has to search.</p>
+
+  <p>Where a pairing exists, the saving is large. As described in <a href="#search">section 3</a>, the solver checks every piece for a pairing before it lists the moves of the piece, and in the top three levels of the search it checks all moves for one that leaves a piece with a pairing before it searches any of them. Asked whether the 4×7 grid is lost for the player to move, the solver lists the moves of the grid once, finds that taking a column leaves a 4×6 grid with a pairing, and is done. Computing the exact nimber of the same grid, which is <span class="nimber">∗1</span>, takes 12,319 questions. The 8×8 grid with its 64 dots is settled by a pairing before a single move is tried.</p>
+
+  <p>The code for everything described here is at <a href="https://github.com/SecretGmG/NIM">github.com/SecretGmG/NIM</a>. The repository contains the engine, a desktop app for drawing and analysing boards, and a version of the game for the terminal. The <a href="play.html">playground</a> runs the same engine in the browser on boards you draw yourself.</p>
+
+  <script type="module" src="js/5-symmetry.js"></script>
+</section>

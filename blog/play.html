@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Draw and play · The last one wins</title>
+  <meta name="description" content="Draw any board of the taking game, play it against a friend or the bot, and ask the solver for nimbers and winning moves.">
+  <meta name="color-scheme" content="dark">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%230c0b10'/%3E%3Ccircle cx='5' cy='8' r='3' fill='%23f4efe6'/%3E%3Ccircle cx='11' cy='8' r='3' fill='%23e8508c'/%3E%3C/svg%3E">
+  <link rel="preload" href="fonts/atkinson-hyperlegible-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="fonts/silkscreen-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="modulepreload" href="pkg/nim_web.js">
+  <link rel="stylesheet" href="css/theme.css">
+  <link rel="stylesheet" href="css/style.css">
+  <link rel="stylesheet" href="css/play.css">
+  <style>
+    /* Here and not in css/play.css: url(#id) must point into this document. */
+    .wobble { filter: url(#wobble-0); }
+    .boil { animation: boil 0.6s steps(1, end) infinite; }
+    @keyframes boil {
+      0% { filter: url(#wobble-0); }
+      33% { filter: url(#wobble-1); }
+      66% { filter: url(#wobble-2); }
+    }
+    /* While zooming or panning, skip the wobble: redrawing it every frame is slow. */
+    .play-board.moving .boil { animation: none; filter: none; }
+    @media (prefers-reduced-motion: reduce) {
+      .boil { animation: none; filter: url(#wobble-0); }
+    }
+  </style>
+</head>
+<body class="play-page">
+  <!-- Hand-drawn wobble, as in the article: three displacements cycled by .boil. -->
+  <svg class="defs" aria-hidden="true" focusable="false">
+    <filter id="wobble-0" x="-5%" y="-5%" width="110%" height="110%">
+      <feTurbulence type="fractalNoise" baseFrequency="0.03" numOctaves="2" seed="1"/>
+      <feDisplacementMap in="SourceGraphic" scale="4" xChannelSelector="R" yChannelSelector="G"/>
+    </filter>
+    <filter id="wobble-1" x="-5%" y="-5%" width="110%" height="110%">
+      <feTurbulence type="fractalNoise" baseFrequency="0.03" numOctaves="2" seed="7"/>
+      <feDisplacementMap in="SourceGraphic" scale="4" xChannelSelector="R" yChannelSelector="G"/>
+    </filter>
+    <filter id="wobble-2" x="-5%" y="-5%" width="110%" height="110%">
+      <feTurbulence type="fractalNoise" baseFrequency="0.03" numOctaves="2" seed="13"/>
+      <feDisplacementMap in="SourceGraphic" scale="4" xChannelSelector="R" yChannelSelector="G"/>
+    </filter>
+  </svg>
+
+  <div class="app">
+    <div class="stage" id="stage">
+      <div class="stage-board" id="board"></div>
+      <div class="stage-top">
+        <p class="stage-status" id="stage-status" role="status" aria-live="polite"></p>
+        <div class="thinking" id="thinking" hidden>
+          <span class="spinner" aria-hidden="true"></span>
+          <span id="thinking-text">The solver is thinking.</span>
+          <button type="button" id="stop">Stop</button>
+          <button type="button" id="move-now" class="primary" hidden>Move now</button>
+        </div>
+      </div>
+      <p class="stage-empty" id="stage-empty" hidden></p>
+      <div class="stage-view" aria-label="view">
+        <button type="button" id="zoom-in" title="Zoom in (+)" aria-label="Zoom in">+</button>
+        <button type="button" id="zoom-out" title="Zoom out (−)" aria-label="Zoom out">−</button>
+        <button type="button" id="fit" title="Frame the board (F)">Fit</button>
+      </div>
+      <p class="notice" id="notice" role="status" aria-live="polite"></p>
+    </div>
+
+    <aside class="panel" aria-label="controls">
+      <header class="panel-head">
+        <a class="back" href="index.html">← The article</a>
+        <h1>Draw and play</h1>
+      </header>
+
+      <div class="controls mode" role="radiogroup" aria-label="mode" id="mode">
+        <button type="button" role="radio" data-mode="draw" aria-checked="true">Draw</button>
+        <button type="button" role="radio" data-mode="play" aria-checked="false">Play</button>
+      </div>
+
+      <section class="panel-part" id="draw-panel" aria-label="drawing">
+        <div class="controls tools" role="radiogroup" aria-label="tool" id="tools">
+          <button type="button" role="radio" data-tool="dot" aria-checked="true">Dot</button>
+          <button type="button" role="radio" data-tool="line" aria-checked="false">Line</button>
+          <button type="button" role="radio" data-tool="move" aria-checked="false">Move</button>
+          <button type="button" role="radio" data-tool="erase" aria-checked="false">Erase</button>
+        </div>
+        <p class="tool-help" id="tool-help"></p>
+        <div class="controls">
+          <button type="button" id="make-line" title="Make a line through the picked dots (L or Enter)">Make line</button>
+          <button type="button" id="delete" title="Delete what is picked (Del)">Delete</button>
+          <button type="button" id="add-dot" title="Add a dot (N)">Add dot</button>
+          <button type="button" id="select-all" title="Pick every dot (Ctrl+A)">Pick all</button>
+        </div>
+        <div class="controls">
+          <button type="button" id="draw-undo" title="Undo (Ctrl+Z)">Undo</button>
+          <button type="button" id="draw-redo" title="Redo (Ctrl+Shift+Z)">Redo</button>
+          <button type="button" id="clear-board">Clear board</button>
+        </div>
+        <p class="counts" id="counts"></p>
+
+        <h2 class="panel-title">Start from a preset</h2>
+        <form class="preset" id="preset">
+          <label class="field">
+            <span>Board</span>
+            <select id="preset-kind">
+              <option value="heaps">Nim heaps</option>
+              <option value="rect" selected>Rectangle</option>
+              <option value="triangle">Triangle</option>
+              <option value="kayles">Kayles row</option>
+              <option value="complete">Complete graph</option>
+              <option value="cuboid">Box</option>
+            </select>
+          </label>
+          <span class="preset-sizes" id="preset-sizes"></span>
+          <button type="submit" class="primary">Load</button>
+        </form>
+        <p class="preset-help" id="preset-help"></p>
+
+        <h2 class="panel-title">Share</h2>
+        <div class="controls">
+          <button type="button" id="copy-link">Copy link</button>
+        </div>
+        <input class="link-field" id="link-field" type="text" readonly hidden aria-label="link to this board">
+      </section>
+
+      <section class="panel-part" id="play-panel" aria-label="playing" hidden>
+        <div class="controls" role="radiogroup" aria-label="opponent" id="opponent">
+          <button type="button" role="radio" data-opponent="human" aria-checked="true">Two players</button>
+          <button type="button" role="radio" data-opponent="bot" aria-checked="false">Against the bot</button>
+        </div>
+        <div class="controls" role="radiogroup" aria-label="who moves first" id="bot-side" hidden>
+          <button type="button" role="radio" data-side="1" aria-checked="true">You move first</button>
+          <button type="button" role="radio" data-side="0" aria-checked="false">The bot moves first</button>
+        </div>
+        <p class="status turn" id="turn" role="status" aria-live="polite"></p>
+        <div class="controls">
+          <button type="button" id="take" class="primary" title="Take the picked dots (Enter or Space)">Take</button>
+          <button type="button" id="clear-pick" title="Unpick everything (Esc)">Unpick</button>
+          <button type="button" id="hint" title="Show a winning move (H)" aria-pressed="false">Hint</button>
+        </div>
+        <div class="controls">
+          <button type="button" id="play-undo" title="Undo (Ctrl+Z)">Undo</button>
+          <button type="button" id="play-redo" title="Redo (Ctrl+Shift+Z)">Redo</button>
+          <button type="button" id="restart">Restart</button>
+        </div>
+        <p class="hint-text" id="hint-text" role="status" aria-live="polite"></p>
+      </section>
+
+      <section class="panel-part analysis" aria-label="analysis">
+        <h2 class="panel-title">Analysis</h2>
+        <div class="controls">
+          <button type="button" id="reveal" aria-pressed="false" title="Show the nimber of this position once (G)">Reveal</button>
+          <button type="button" id="live" aria-pressed="false" title="Keep the analysis up to date (A)">Live analysis</button>
+        </div>
+        <p class="analysis-quiet" id="analysis-quiet">Nothing about who is winning is shown until you ask. Reveal shows the nimber of this position once; Live analysis keeps it, the pieces and the winning moves up to date.</p>
+        <div id="analysis-out" aria-live="polite"></div>
+      </section>
+
+      <details class="keys">
+        <summary>Mouse, touch and keyboard</summary>
+        <ul>
+          <li><b>Draw</b> with the tools, or with a mouse: click empty space for a dot, Shift-drag from a dot through others for a line, drag a dot to move it, right-click to delete.</li>
+          <li><b>Pick</b> dots in play by tapping them, dragging across them, or tapping a line. Rings mark the dots that can still join.</li>
+          <li><b>Zoom</b> with the wheel or two fingers; drag empty space to move the view.</li>
+          <li><kbd>Tab</kbd> to the board, arrows move between dots, <kbd>Space</kbd> picks one, <kbd>Shift</kbd>+arrows move picked dots while drawing.</li>
+          <li><kbd>L</kbd> or <kbd>Enter</kbd> make a line, <kbd>Del</kbd> deletes, <kbd>N</kbd> adds a dot, <kbd>Ctrl</kbd>+<kbd>A</kbd> picks all, <kbd>Esc</kbd> unpicks.</li>
+          <li><kbd>Enter</kbd> takes the picked dots. <kbd>H</kbd> hint, <kbd>G</kbd> reveal, <kbd>A</kbd> live analysis, <kbd>F</kbd> frame the board, <kbd>Ctrl</kbd>+<kbd>Z</kbd> and <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd> undo and redo.</li>
+        </ul>
+      </details>
+    </aside>
+  </div>
+
+  <script type="module" src="js/play/main.js"></script>
+</body>
+</html>

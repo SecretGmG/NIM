@@ -1,0 +1,59 @@
+<section id="search">
+  <h2><span class="tile">3</span> The search</h2>
+
+  <p>The definition of the nimber is already an algorithm. To compute \( g(P) \), list the moves of \( P \), compute the nimber of each resulting position in the same way, and take the mex. The recursion ends at the empty board, which has no moves and nimber <span class="nimber">∗0</span>.</p>
+  <p>Run literally, this follows every possible play of the game to its end, and the number of plays grows enormously with the size of the board. The recursion visits 4,098,154 positions on the 3×3 grid and 589,377,642,014,353 on the 4×4 grid. Almost all of these visits are repeats, because many different plays lead to the same set of remaining dots. If the nimber of each set of dots is stored the first time it is computed, the 3×3 grid needs 512 computations and the 4×4 grid 65,536. That is one for every subset of the dots, so every additional dot still doubles the work.</p>
+
+  <h3>Splitting into pieces and remembering them</h3>
+  <p>The addition rule offers a better unit of work than the whole position. A position \( P \) that has fallen apart into connected pieces \( P_1, \dots, P_k \) is their sum, so</p>
+  \[ g(P) = g(P_1) \oplus \dots \oplus g(P_k), \]
+  <p>and the solver only ever computes nimbers of connected pieces. Two equal pieces contribute \( x \oplus x = 0 \) and are dropped in pairs before anything is computed, and a piece that consists of a single line is a heap, whose nimber is its number of dots.</p>
+  <p>The nimber of every piece that has been solved is stored in a table, the <em>cache</em>. A piece is stored under a normal form that does not depend on how the piece is drawn or how its dots are numbered, so that the same piece is found again wherever it turns up (<a href="#canon">the next section</a> explains how this form is computed). A position is an arbitrary combination of pieces, while each piece has to be solved only once, and there are far fewer pieces than positions.</p>
+
+  <figure class="fig" id="fig-search-growth">
+    <div data-figure="growth"></div>
+    <figcaption>The number of positions whose moves are listed, for three ways of running the definition. The length of a bar follows the number of digits, so each equal step to the right stands for ten times more work. The difference is clearest on the 4×4 grid.</figcaption>
+  </figure>
+
+  <h3>Yes-or-no questions</h3>
+  <p>The definition asks for exact values, in the sense that the nimber of a piece requires the nimber of every position it can move to. The solver mostly asks for less. For a piece \( P \) and a number \( t \), let \( Q(P, t) \) stand for the question "is \( g(P) = t \)?". A negative answer often needs only one witness. By the definition of the mex, \( g(P) = t \) requires that no move from \( P \) leads to nimber \( t \), so a single move that does lead there answers the question, and the remaining moves need not be looked at.</p>
+  <p>Exact nimbers come out of a sequence of such questions. For \( t = 0, 1, 2, \dots \) the solver asks whether some move from \( P \) leads to nimber \( t \), and the first \( t \) for which the answer is no is the mex and therefore \( g(P) \). Each of these questions tries the moves one at a time and stops at the first one that works.</p>
+  <p>Trying a move means asking about the position \( P' \) it leaves, which is in general a sum of several pieces \( P'_1, \dots, P'_k \). The equation \( g(P') = t \) can be solved for any one of the pieces, which gives</p>
+  \[ g(P'_1) = t \oplus g(P'_2) \oplus \dots \oplus g(P'_k). \]
+  <p>The solver lets \( P'_1 \) be the largest piece. It computes the exact nimbers of the other pieces, which are usually in the cache already, and then asks the largest piece the single question \( Q(P'_1,\; t \oplus g(P'_2) \oplus \dots \oplus g(P'_k)) \), which is answered in the same way one level further down.</p>
+  <p>Both kinds of answer are remembered. A yes, or a search that ends up determining the exact value, stores the nimber of the piece. A no stores the value that was ruled out, so that for every piece the cache holds the set of values its nimber is known not to be. A later question about the same piece can then often be answered without a search, and a later search of it skips the excluded values.</p>
+
+  <figure class="fig" id="fig-search-trace">
+    <div data-figure="trace"></div>
+    <figcaption>All questions the solver asks on a small board, in order, starting from an empty cache. A question is asked on behalf of the less indented question above it. Letters name pieces, the piece of the current question is drawn next to the list, and a letter that appears a second time is answered from the cache. The run shown is a simplified one on a single thread, produced by a small copy of the search, and tests check that it does the same work as the real solver.</figcaption>
+  </figure>
+
+  <p>Asking questions instead of computing values saves a large part of the work. Computing every value means listing the moves of every piece that can occur, while the questions list the moves of far fewer pieces. The question \( Q(P, 0) \) is cheaper still, and it is the only one the bot needs, because a winning move is a move to a position of nimber <span class="nimber">∗0</span> and finding one requires no exact nimber.</p>
+
+  <figure class="fig" id="fig-search-questions">
+    <div data-figure="questions"></div>
+    <figcaption>The number of pieces whose moves were listed by the plain mex rule, which needs the value of every move, and by the solver, which asks questions. Both start from an empty cache.</figcaption>
+  </figure>
+
+  <h3>Answers without a search</h3>
+  <p>Some questions can be answered without any search. The most useful tool for this is a bound: <strong>a position with \( n \) dots has nimber at most \( n \)</strong>. The proof is a short induction. Every move takes at least one dot and therefore leaves a position with at most \( n - 1 \) dots, whose nimber is at most \( n - 1 \) by the induction hypothesis, and the mex of a set of numbers that are all at most \( n - 1 \) is at most \( n \).</p>
+  <p>The solver uses the bound in three ways. A question \( Q(P, t) \) in which \( t \) is larger than the number of dots of \( P \) is answered no immediately. So is the question whether some move from a piece with \( n \) dots leads to nimber \( n \), since every move leaves fewer than \( n \) dots. And when the values that have been ruled out for a piece leave only one candidate between 0 and \( n \), that candidate is the nimber and nothing remains to be proved.</p>
+
+  <figure class="fig" id="fig-search-bound">
+    <div data-figure="bound"></div>
+    <figcaption>Two pieces whose nimber the solver determined in this way. Every move rules out the value it leads to, and the number of dots rules out everything above it. Once a single value is left the solver stops, without having checked that no move leads to that value.</figcaption>
+  </figure>
+
+  <p>The second certificate is a mirror strategy. If the second player can answer every move with a mirrored move inside the same piece, the piece has nimber <span class="nimber">∗0</span>, and <a href="#symmetry">section 5</a> describes how the solver looks for such a strategy. It checks a piece for a mirror before it lists the moves of the piece, and in the top three levels of the search it first scans all moves for one that leaves a mirrored piece before it searches any of them. The 2×2, 2×4 and 4×4 grids are settled in this way without a single move being listed.</p>
+  <p>Four smaller measures also help.</p>
+  <ul>
+    <li><strong>Looking before building.</strong> Every piece has a cheap checksum that equal pieces share. Before the solver builds all moves of a piece, it builds only those whose resulting pieces might already be in the cache, judging by the checksum, and a negative answer is often found among them.</li>
+    <li><strong>Keeping the list.</strong> A piece whose nimber is still unknown after a question is likely to be asked about again with another value, so its list of moves is kept for a while and does not have to be built twice.</li>
+    <li><strong>Small pieces first.</strong> Moves are tried in the order of the largest piece they leave, starting with the smallest, because those are the quickest to answer.</li>
+    <li><strong>Moves up to symmetry.</strong> Moves that a symmetry of the piece maps onto each other lead to the same piece, so only one of them is listed.</li>
+  </ul>
+  <p>The desktop solver asks these questions on several threads at once. The first move of a question is searched alone and the remaining ones in parallel, and all threads stop as soon as one of them finds a witness. This page uses a single thread.</p>
+  <p>All of this depends on the cache recognising a piece it has seen before, even when the piece is turned around or its dots are numbered differently. <a href="#canon">The next section</a> is about how that is done.</p>
+
+  <script type="module" src="js/3-search.js"></script>
+</section>

@@ -1,0 +1,74 @@
+/* Styles for section 5 only. Start every selector with #symmetry. */
+
+/* Partner numbers and colour-class letters on the dots. */
+#symmetry .board .tag {
+  font-family: var(--font-display);
+  font-size: 16px;
+  fill: var(--ground);
+  text-anchor: middle;
+  dominant-baseline: central;
+  pointer-events: none;
+}
+#symmetry .board .node.taken .tag { fill: var(--muted); opacity: 0.6; }
+#symmetry .board .pair-ring { fill: none; stroke-width: 5; }
+#symmetry .board .node.taken .pair-ring { opacity: 0.25; }
+
+/* A faint link between partners, under the dots. */
+#symmetry .board .partner-link {
+  fill: none;
+  stroke: var(--muted);
+  stroke-width: 2;
+  stroke-dasharray: 3 6;
+  stroke-linecap: round;
+  opacity: 0.7;
+}
+
+/* Dots on a line that goes onto itself. */
+#symmetry .board .self-ring {
+  fill: none;
+  stroke: var(--red);
+  stroke-width: 3;
+  stroke-dasharray: 5 4;
+}
+#symmetry .board .node.taken .self-ring { opacity: 0.35; }
+
+/* The pair the search is trying. */
+#symmetry .board .node.trying .dot { fill: var(--select); }
+
+/* Line colours in the finder: the second colour is dashed too. */
+#symmetry .board .track.live[data-colour="1"] { stroke-dasharray: 10 12; stroke-linecap: butt; }
+
+#symmetry .checks {
+  list-style: none;
+  padding: 0;
+  margin: 0.6rem 0;
+  font-size: 0.95rem;
+}
+#symmetry .checks li { margin: 0.15rem 0; }
+#symmetry .checks .mark { font-family: var(--font-display); display: inline-block; width: 1.2em; }
+#symmetry .checks .yes .mark { color: var(--green); }
+#symmetry .checks .no { color: var(--ink); }
+#symmetry .checks .no .mark { color: var(--red); }
+
+#symmetry .detail { color: var(--muted); margin: 0.2rem 0 0.4rem; }
+
+#symmetry .steps-log {
+  font-size: 0.9rem;
+  color: var(--muted);
+  margin: 0.4rem 0 0;
+  padding-left: 1.8rem;
+  max-height: 12.5rem;
+  overflow-y: auto;
+}
+#symmetry .steps-log li { margin: 0.1rem 0; }
+#symmetry .steps-log .clash, #symmetry .steps-log .undo { color: var(--red); }
+#symmetry .steps-log li:last-child { color: var(--ink); }
+
+#symmetry .sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}

@@ -1,0 +1,45 @@
+/* Every colour, font and size of the blog. Change them here only: figures
+   read them too (getComputedStyle), so the page and its drawings stay in step
+   with the game's palette (crates/nim_studio/src/theme.rs has the same
+   values). */
+:root {
+  /* Ground and ink */
+  --ground: #0c0b10;        /* page background, near black */
+  --ground-raised: #16141c; /* figure panels */
+  --ink: #f4efe6;           /* body text, nodes */
+  --muted: #958da3;         /* secondary text, taken nodes */
+  --faint: #3a3542;         /* rules, lines of taken dots */
+  --track: #5a5466;         /* lines of the board still in play */
+  --shade: rgb(0 0 0 / 0.45); /* vignette at the edges */
+
+  /* Accents */
+  --red: #ec553f;
+  --yellow: #f6d743;
+  --green: #8fd856;
+  --blue: #5a8cf0;
+  --purple: #9c6ee8;
+  --cyan: #4fc8ec;
+  --pink: #e8508c;
+  --orange: #e89248;
+  --teal: #3eb8a0;
+  --rock: #b68c5a;
+
+  /* What the accents mean in figures */
+  --select: var(--yellow);  /* nodes you picked */
+  --hint: var(--green);     /* a winning move */
+  --bot: var(--red);        /* the bot's move */
+  --link: var(--blue);
+  --nimber: var(--cyan);
+
+  /* Type */
+  --font-body: "Atkinson Hyperlegible", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-display: "Silkscreen", ui-monospace, "Cascadia Mono", Menlo, monospace;
+  --font-mono: ui-monospace, "Cascadia Mono", Menlo, Consolas, monospace;
+
+  /* Shape */
+  --measure: 38rem;         /* width of running text */
+  --wide: 52rem;            /* width of figures */
+  --stroke: 3px;            /* chunky outlines */
+  --radius: 6px;
+  --grain: 0.08;            /* opacity of the grain overlay */
+}

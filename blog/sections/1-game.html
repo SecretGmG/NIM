@@ -1,0 +1,22 @@
+<section id="game">
+  <h2><span class="tile">1</span> The game</h2>
+
+  <p>The game is played on a board made of dots and lines, where each line passes through some of the dots. Two players take turns, and a turn consists of taking one or more dots that all lie on the same line. You may take a single dot, the whole line or anything in between, and the dots you take do not have to sit next to each other. The player who takes the last dot wins.</p>
+
+  <p>A line keeps counting as a line after some of its dots are gone, so you can still take its two ends together when the middle is already empty.</p>
+
+  <p>You can try the game against the bot below. Tap or click dots to pick them and then press <em>Take</em>. Dragging across a line also works, and so does the keyboard (<kbd>Tab</kbd> to the board, arrow keys to move, <kbd>Enter</kbd> to pick).</p>
+
+  <figure class="fig" id="fig-play">
+    <div data-figure="play"></div>
+    <figcaption>The bot plays perfectly. From a position it cannot win, it takes a single dot and waits for you to make a mistake.</figcaption>
+  </figure>
+
+  <p>On some of these boards the player who moves first can always win, and on the others the second player can, whatever the first one does. After a few rounds you may have a guess which boards are which, and <em>Show nimber</em> lets you check it. If the number shown is <span class="nimber">∗0</span>, the player to move loses against perfect play. For any other number the player to move can win, and <em>Hint</em> shows a move that does it.</p>
+
+  <p>Some boards are old acquaintances. When no two lines share a dot, each line is a pile of stones and the game is <strong>Nim</strong>, in which a move takes any number of stones from one pile. On a grid the lines are the rows and the columns. In general a board is a set of dots together with a list of lines, each line being a set of dots, and a move takes a nonempty set of dots that is contained in one line, so the way the board is drawn plays no role. If you would like to draw a board of your own and play it against a friend or the bot, the <a href="play.html">playground</a> is made for that.</p>
+
+  <p>The bot cannot find its moves by trying every way a game could go, because a 4×4 grid alone can be left in 65,536 different states and there are far more ways of reaching them. What it does instead is give every position a single number, called its <em>nimber</em>, which has the property that the nimbers of separate pieces of a board combine by a simple rule. The next section explains where these numbers come from and why the rule holds.</p>
+
+  <script type="module" src="js/1-game.js"></script>
+</section>

@@ -3416,6 +3416,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "nim_web"
+version = "0.3.0"
+dependencies = [
+ "console_error_panic_hook",
+ "impartial",
+ "js-sys",
+ "taking_game",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "nix"
 version = "0.32.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

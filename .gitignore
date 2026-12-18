@@ -1,3 +1,5 @@
 /target
 *.cache
 /research/nim21-square/.local/
+/blog/dist/
+/blog/node_modules/

@@ -1,0 +1,210 @@
+/* Styles for section 2 only. Start every selector with #theory. */
+
+#theory .visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+#theory ol.proof li { margin-bottom: 0.6em; }
+
+/* ---------- Small drawings of boards (tables, the position graph) ---------- */
+
+#theory .mini .track { stroke: var(--faint); stroke-width: 5; stroke-linecap: round; }
+#theory .mini .track.live { stroke: var(--track); }
+#theory .mini .dot { fill: var(--ink); stroke: var(--ground); stroke-width: 2; }
+#theory .mini .dot.taken { fill: none; stroke: var(--faint); stroke-width: 2; stroke-dasharray: 3 3; }
+#theory svg.mini-board { display: block; margin: 0 auto; overflow: visible; }
+
+/* ---------- Figure 1: labelling backwards ---------- */
+
+#theory .backwards {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem 2rem;
+  align-items: flex-start;
+  justify-content: center;
+}
+#theory .backwards .graph { width: 100%; max-width: 300px; height: auto; flex: none; }
+#theory .backwards .explain { flex: 1 1 16rem; max-width: 24rem; }
+#theory .backwards .explain .status { min-height: 5.2em; }
+
+#theory .graph .edge { fill: none; stroke: var(--faint); stroke-width: 3; transition: stroke 150ms; }
+#theory .graph .arrowhead { fill: context-stroke; }
+#theory .graph .edge.active { stroke: var(--muted); }
+#theory .graph .edge.winning { stroke: var(--green); }
+#theory .graph .frame { fill: var(--ground); stroke: var(--faint); stroke-width: 3; }
+#theory .graph .position.current .frame { stroke: var(--yellow); }
+#theory .graph .tag {
+  font-family: var(--font-display);
+  font-size: 15px;
+  text-anchor: middle;
+  fill: var(--muted);
+}
+#theory .graph .win .tag { fill: var(--green); }
+#theory .graph .lose .tag { fill: var(--red); }
+
+/* ---------- Figure 2: pairs of winning pieces ---------- */
+
+#theory .pairs-layout {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem 2rem;
+  align-items: center;
+  justify-content: center;
+}
+#theory .pairs-layout > div:last-child { flex: 1 1 14rem; max-width: 22rem; }
+#theory .scroll { overflow-x: auto; max-width: 100%; }
+#theory table.pairs { border-collapse: collapse; margin: 0 auto; }
+#theory table.pairs th { padding: 0.2rem; vertical-align: middle; }
+#theory table.pairs td { padding: 2px; }
+#theory table.pairs .cell {
+  width: clamp(2.5rem, 11vw, 3.2rem);
+  min-height: 2.6rem;
+  padding: 0;
+  font-size: 0.75rem;
+  border-color: var(--faint);
+}
+#theory table.pairs .cell.win { color: var(--green); }
+#theory table.pairs .cell.lose { color: var(--red); }
+#theory table.pairs .cell[aria-pressed="true"] { background: transparent; border-color: var(--yellow); }
+#theory .sum-view .board { max-height: 9rem; }
+
+/* ---------- Figure 3: the mex machine ---------- */
+
+#theory .mex-layout {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem 2rem;
+  align-items: center;
+  justify-content: center;
+}
+#theory .mex-board { flex: 1 1 12rem; max-width: 18rem; }
+#theory .mex-layout > div:last-child { flex: 1 1 16rem; max-width: 26rem; }
+#theory .mex-layout .status { min-height: 4.8em; }
+#theory .slots { display: flex; flex-wrap: wrap; gap: 0.4rem; margin: 0.4rem 0; }
+#theory .slot {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  min-width: 3rem;
+  padding: 0.2rem 0.4rem;
+  line-height: 1.2;
+  border-color: var(--track);
+}
+/* Numbers people compare read better in the body font (the pixel 5 looks like an S). */
+#theory .slot .value, #theory .targets button {
+  font-family: var(--font-body);
+  font-weight: 700;
+}
+#theory .slot .value { color: var(--nimber); }
+#theory .slot .count { font-size: 0.8rem; color: var(--muted); }
+#theory .slot.missing { border-style: dashed; border-color: var(--faint); }
+#theory .slot.missing:disabled { opacity: 1; }
+#theory .slot.missing .value { color: var(--faint); }
+#theory .slot.mex { border-style: solid; border-color: var(--nimber); }
+#theory .slot.mex .value, #theory .slot.mex .count { color: var(--nimber); }
+#theory .slot.shown { border-color: var(--yellow); }
+
+/* ---------- Figure 4: the sum against the bot ---------- */
+
+#theory .sum-layout {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem 2rem;
+  align-items: center;
+  justify-content: center;
+}
+#theory .sum-board { flex: 2 1 18rem; max-width: 30rem; }
+#theory .sum-table { flex: 1 1 12rem; max-width: 18rem; }
+#theory .check { font-size: 0.92rem; margin: 0.6rem 0 0; }
+#theory .check.ok { color: var(--ink); }
+#theory .check.bad { color: var(--red); }
+#theory .muted { color: var(--muted); }
+
+#theory .board .part-letter {
+  font-family: var(--font-display);
+  font-size: 15px;
+  fill: var(--ground);
+  text-anchor: middle;
+  dominant-baseline: central;
+  pointer-events: none;
+}
+#theory .board .node.taken .part-letter { display: none; }
+/* Piece colours, unless the dot is picked or is the bot's move. */
+#theory .board .node.part-0:not(.selected):not(.bot) .dot { fill: var(--pink); }
+#theory .board .node.part-1:not(.selected):not(.bot) .dot { fill: var(--blue); }
+#theory .board .node.part-2:not(.selected):not(.bot) .dot { fill: var(--orange); }
+#theory .board .node.part-3:not(.selected):not(.bot) .dot { fill: var(--purple); }
+#theory .board .node.part-4:not(.selected):not(.bot) .dot { fill: var(--teal); }
+#theory .board .node.part-5:not(.selected):not(.bot) .dot { fill: var(--rock); }
+#theory .piece {
+  display: inline-block;
+  min-width: 1.5em;
+  text-align: center;
+  border-radius: var(--radius);
+  color: var(--ground);
+  font-family: var(--font-display);
+}
+#theory .piece.part-0 { background: var(--pink); }
+#theory .piece.part-1 { background: var(--blue); }
+#theory .piece.part-2 { background: var(--orange); }
+#theory .piece.part-3 { background: var(--purple); }
+#theory .piece.part-4 { background: var(--teal); }
+#theory .piece.part-5 { background: var(--rock); }
+
+/* ---------- Binary columns (figures 4 and 5) ---------- */
+
+#theory table.binary {
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+  margin: 0 auto;
+}
+#theory table.binary th, #theory table.binary td {
+  padding: 0.1rem 0.45rem;
+  text-align: center;
+  font-weight: 400;
+}
+#theory table.binary thead th { color: var(--muted); font-size: 0.75rem; }
+#theory table.binary tbody th { text-align: right; color: var(--ink); white-space: nowrap; }
+#theory table.binary td.eq { color: var(--muted); text-align: right; white-space: nowrap; }
+#theory table.binary td { color: var(--track); }
+#theory table.binary td.one { color: var(--ink); }
+#theory table.binary tr.rule > * { border-top: var(--stroke) solid var(--track); }
+#theory table.binary tr.total td.one { color: var(--nimber); }
+#theory table.binary .deciding { background: var(--faint); }
+#theory table.binary thead th.deciding { color: var(--yellow); }
+#theory table.binary tr.diff td.deciding.one { color: var(--yellow); }
+#theory table.binary tr.chosen th { color: var(--green); }
+
+/* ---------- Figure 5: the proof ---------- */
+
+#theory .stepper { display: flex; align-items: center; gap: 0.4rem; margin-right: 1rem; }
+#theory .stepper .value, #theory .name {
+  font-weight: 700;
+  min-width: 1.4em;
+  text-align: center;
+  font-size: 1.1rem;
+}
+#theory .name { font-style: italic; }
+#theory .targets-row { display: flex; align-items: center; gap: 0.4rem; }
+#theory .targets-row .targets { margin: 0.2rem 0; }
+#theory .targets button.itself { border-style: dashed; }
+#theory .proof-layout {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem 2rem;
+  align-items: center;
+  justify-content: center;
+  margin: 0.6rem 0;
+}
+#theory .proof-layout > div:first-child { flex: 1 1 14rem; max-width: 22rem; }
+#theory .proof-board .board { max-height: 8rem; }
+#theory .explain-text { min-height: 4.8em; margin: 0.4rem 0 0; }
+
+@media (prefers-reduced-motion: reduce) {
+  #theory .graph .edge { transition: none; }
+}

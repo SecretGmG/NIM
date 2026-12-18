@@ -1,0 +1,57 @@
+<section id="canon">
+  <h2><span class="tile">4</span> Same game, different drawing</h2>
+
+  <p>The cache of <a href="#search">the last section</a> is only useful if the solver recognises a piece when it meets it again, and pieces come back in disguise. The same arrangement of dots and lines turns up on other dots of the board, turned around, mirrored, or with its dots numbered in another order.</p>
+  <p>The numbers involved are large. A 4×4 grid can be left in 65,536 ways, and these positions contain 55,829 different pieces with more than one line, if two pieces count as different whenever they use different dots. The solver treats them as 153 pieces.</p>
+  <p>What makes two pieces the same game is easy to state. A piece consists of a set of dots and a set of lines, each line being a set of dots. Two pieces are the same game if there is a one-to-one renaming \( \varphi \) of the dots of the first piece to the dots of the second that turns lines into lines, so that \( \varphi(L) \) is a line of the second piece exactly when \( L \) is a line of the first. Such a renaming is called an <em>isomorphism</em>, and any game played on one piece can be replayed move for move on the other. What the solver needs is a <em>normal form</em>, a way of writing a piece down that gives the same result for two pieces exactly when they are isomorphic. The nimber of a piece is then stored under a short <em>fingerprint</em> of its normal form.</p>
+
+  <figure class="fig" id="fig-canon-shuffle">
+    <div data-figure="shuffle"></div>
+    <figcaption>Renaming the dots, turning the board, mirroring it or drawing it afresh changes neither the normal form nor its fingerprint. Board B has as many dots and lines as board A but is a different game, and its fingerprint differs.</figcaption>
+  </figure>
+
+  <h3>What is removed first</h3>
+  <p>Some differences between drawings are removed before the real work begins.</p>
+  <ul>
+    <li><strong>A line inside another line.</strong> If every dot of a line also lies on a longer line, the shorter line adds no move, because anything that can be taken from it can be taken from the longer one. The engine removes such lines as soon as it builds a position.</li>
+    <li><strong>Twins.</strong> Two dots that lie on exactly the same lines are interchangeable, and taking two out of five twins is the same move whichever two are taken. The engine therefore keeps one <em>class</em> of twins together with its size in place of the individual dots. A heap is a single class, however many dots it has.</li>
+    <li><strong>Separate pieces.</strong> A move touches only one connected piece, so every piece gets a normal form of its own and <a href="#theory">the addition rule</a> combines the nimbers. Heaps are merged into a single heap, and equal pieces cancel in pairs.</li>
+  </ul>
+  <p>After this step a piece is a collection of classes, each with a size and the set of lines through it, and what remains is to forget the names of the lines.</p>
+
+  <figure class="fig" id="fig-canon-twins">
+    <div data-figure="twins"></div>
+    <figcaption>With the twins merged, every class is drawn as one dot with its size. When dots are added, the number of sets of dots a move could take roughly doubles with each dot, while the number of moves the engine has to consider grows by a few.</figcaption>
+  </figure>
+
+  <h3>Colour refinement</h3>
+  <p>Writing a piece down means putting its lines in some order, and the difficulty is to choose that order in a way that depends only on the structure of the piece. Trying all orders is out of the question, since eight lines can already be ordered in 40,320 ways. The engine uses a method from graph isomorphism testing called <em>colour refinement</em>, in which a colour is a label for "these look alike so far".</p>
+  <p>A <em>colouring</em> \( c \) assigns a colour to every line and to every class of twins. It starts out coarse: all lines get the same colour, and a class is coloured by its size and by the number of lines through it. One round of refinement computes a new colouring \( c' \) from \( c \). The new colour of a class \( K \) is its old colour together with the colours of the lines through it, and the new colour of a line \( L \) is its old colour together with the new colours of the classes on it:</p>
+  \[ \begin{aligned} c'(K) &= \bigl( c(K),\ \{\!\{\, c(L) : L \ni K \,\}\!\} \bigr), \\ c'(L) &= \bigl( c(L),\ \{\!\{\, c'(K) : K \in L \,\}\!\} \bigr). \end{aligned} \]
+  <p>Here \( L \ni K \) runs over the lines through \( K \) and \( K \in L \) over the classes on \( L \). The double braces stand for a multiset, in which the order of the colours does not matter but a colour that occurs twice is counted twice. Because the old colour is part of the new one, two lines with different colours never receive the same colour again, so a round can only split groups of equal colour. When a round splits nothing, no later round would, and the colouring is called <em>stable</em>.</p>
+  <p>Colours are useful because isomorphisms carry them along. If \( \varphi \) is an isomorphism from one piece to another, then every line \( L \) has the same colour as its image \( \varphi(L) \) after every round, and the same holds for classes. This is true for the starting colours, which depend only on sizes and on numbers of lines, and if it is true before a round it is true after it, because \( \varphi \) maps the lines through a class to the lines through the image of the class. Two drawings of the same game therefore end up with the same colours, whatever their dots are called.</p>
+
+  <figure class="fig" id="fig-canon-colours">
+    <div data-figure="colours"></div>
+    <figcaption>Every dot shows its colour as a number and every line as a letter. Picking a dot or a line shows the old colour and the neighbouring colours from which its new colour was formed. On board A three rounds give every line a colour of its own, while on the whole triangle the colouring becomes stable with all lines still tied.</figcaption>
+  </figure>
+
+  <h3>Choosing</h3>
+  <p>If the stable colouring gives every line a colour of its own, ordering the lines by colour is the order we were looking for. Often some lines remain tied, and on a symmetric board they have to, because a <em>symmetry</em> of a piece (an isomorphism from the piece to itself) maps every line to a line of the same colour. The engine then makes a choice. It takes the smallest group of tied lines, gives one line of the group a new colour of its own, and refines again, which usually breaks further ties. It does this for each line of the group in turn and repeats the procedure at the next tie. The result is a tree of choices in which every path from the top to the bottom ends in a complete <em>numbering</em> of the lines.</p>
+  <p>Every numbering gives a write-up of the piece, which lists the number of lines and of classes and then the classes in sorted order, each with its size and the numbers of its lines. Write-ups can be compared like words in a dictionary, and the normal form is the smallest write-up among all numberings at the bottom of the tree. Since the tree is built from colours alone, two isomorphic pieces have the same tree with the same write-ups in it, and hence the same smallest one. In the other direction, a write-up determines the piece up to the names of its dots. Equal normal forms therefore mean isomorphic pieces, and isomorphic pieces have equal normal forms.</p>
+  <p>On a symmetric board this tree would be very large, and the search avoids most of it. When two numberings give the same write-up, sending each line to the line with the same number in the other numbering is a symmetry of the piece. A branch that a known symmetry maps onto a branch already explored would only repeat write-ups that have been seen, and it is skipped. If all lines of a tied group can be swapped with one another without changing the piece, every order of them gives the same write-up, and no choice is made for that group. As a safeguard the search stops after 256 numberings and uses the smallest write-up found so far. That write-up still describes the piece correctly, so the only cost is that the cache may occasionally fail to recognise a piece.</p>
+
+  <figure class="fig" id="fig-canon-choose">
+    <div data-figure="choose"></div>
+    <figcaption>Choosing one of the marked lines gives it a colour of its own, and refinement runs again. The list below the board collects the numberings you reach together with their write-ups, and <em>Engine's run</em> shows which of them the engine visited and which branches it skipped because of a symmetry. On the whole triangle all numberings give the same write-up, and on the uneven board they do not, so that the smaller one is kept.</figcaption>
+  </figure>
+
+  <p>The key in the cache is a 128-bit fingerprint of the normal form. Two different pieces share a fingerprint with a probability of about one in 2<sup>128</sup>.</p>
+  <p>The colours have a second use. Since a symmetry can only map a line to a line of the same colour, they narrow down the search for symmetries of a single piece, and <a href="#symmetry">the next section</a> relies on that to detect boards on which the second player can copy every move.</p>
+
+  <h3>A shortcut for grids</h3>
+  <p>Boards made of rows and columns get a cheaper treatment, which is also what nim-light, the terminal version of the game in this repository, runs on. When every dot lies on one row and one column, a piece is a table of 0s and 1s with a 1 wherever there is a dot. The engine stores the table as a bit matrix, so that a move and the splitting into pieces take a few bit operations, and it obtains a normal form by sorting the rows and the columns repeatedly until nothing moves, doing the same for the table flipped over its diagonal, and keeping the smaller of the two results.</p>
+  <p>This is much faster than the general labelling, but it is not exact. Equal tables are always the same game, so the solver never returns a wrong nimber because of it. The same game can however end in two different tables, and the smallest piece for which this happens has seven dots. On the 4×4 grid, the 153 pieces the solver distinguishes are 149 different games, which means that a few pieces are solved twice. The time saved on every other piece outweighs that by far.</p>
+
+  <script type="module" src="js/4-canon.js"></script>
+</section>

@@ -1,0 +1,306 @@
+/* Layout and components. Colours, fonts and sizes live in theme.css. */
+
+@font-face {
+  font-family: "Atkinson Hyperlegible";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("../fonts/atkinson-hyperlegible-latin-400-normal.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Atkinson Hyperlegible";
+  font-style: italic;
+  font-weight: 400;
+  font-display: swap;
+  src: url("../fonts/atkinson-hyperlegible-latin-400-italic.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Atkinson Hyperlegible";
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url("../fonts/atkinson-hyperlegible-latin-700-normal.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Silkscreen";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("../fonts/silkscreen-latin-400-normal.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Silkscreen";
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url("../fonts/silkscreen-latin-700-normal.woff2") format("woff2");
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+
+html {
+  background: var(--ground);
+  color: var(--ink);
+  font-family: var(--font-body);
+  font-size: 112.5%; /* 18px */
+  line-height: 1.6;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+body {
+  margin: 0;
+  padding: 0 1.25rem 4rem;
+  overflow-x: hidden;
+}
+
+/* Grain: fixed noise over everything, never in the way of the pointer. */
+body::after {
+  content: "";
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 100;
+  opacity: var(--grain);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 0 0 0 1.4 -0.2'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+}
+/* A soft vignette darkens the corners a little. */
+body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 99;
+  background: radial-gradient(ellipse at center, transparent 55%, var(--shade) 100%);
+}
+
+svg.defs { position: absolute; width: 0; height: 0; overflow: hidden; }
+
+/* Running text: one comfortable column; figures may be wider. */
+main > section > *,
+.masthead > *,
+.colophon > * {
+  max-width: var(--measure);
+  margin-left: auto;
+  margin-right: auto;
+}
+main > section > .fig { max-width: var(--wide); }
+
+p, ul, ol { margin-top: 0; margin-bottom: 1em; }
+strong { color: var(--ink); }
+em { font-style: italic; }
+
+a { color: var(--link); text-decoration-thickness: 2px; text-underline-offset: 3px; }
+a:hover { color: var(--ink); }
+
+:focus-visible { outline: var(--stroke) solid var(--yellow); outline-offset: 3px; }
+
+code, kbd {
+  font-family: var(--font-mono);
+  font-size: 0.88em;
+  background: var(--ground-raised);
+  padding: 0.05em 0.3em;
+  border-radius: 3px;
+}
+
+/* Headings: chunky pixel type. */
+h1, h2, h3 {
+  font-family: var(--font-display);
+  font-weight: 700;
+  line-height: 1.15;
+  letter-spacing: 0.02em;
+}
+h1 {
+  font-size: clamp(1.9rem, 7.4vw, 3.6rem);
+  margin: 0 auto 1.2rem;
+  text-transform: uppercase;
+}
+h2 {
+  font-size: clamp(1.25rem, 4.2vw, 1.8rem);
+  margin: 0 auto 1.2rem;
+  text-transform: uppercase;
+  display: flex;
+  align-items: baseline;
+  gap: 0.6em;
+}
+h3 { font-size: 1.05rem; margin: 2rem auto 0.8rem; }
+
+/* The section number as a word tile, like the rule blocks of Baba Is You. */
+h2 .tile {
+  font-size: 0.7em;
+  padding: 0.05em 0.35em 0.1em;
+  border: var(--stroke) solid currentColor;
+  border-radius: var(--radius);
+}
+section:nth-of-type(5n + 1) h2 .tile { color: var(--red); }
+section:nth-of-type(5n + 2) h2 .tile { color: var(--yellow); }
+section:nth-of-type(5n + 3) h2 .tile { color: var(--green); }
+section:nth-of-type(5n + 4) h2 .tile { color: var(--blue); }
+section:nth-of-type(5n + 5) h2 .tile { color: var(--purple); }
+
+.masthead { padding: 4rem 0 2rem; }
+.kicker {
+  font-family: var(--font-display);
+  color: var(--red);
+  text-transform: uppercase;
+  letter-spacing: 0.15em;
+  margin-bottom: 0.4rem;
+}
+.lede { font-size: 1.15rem; color: var(--ink); }
+.toc {
+  font-family: var(--font-display);
+  list-style: none;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem 1.2rem;
+  counter-reset: toc;
+}
+.toc li { counter-increment: toc; }
+.toc li::before { content: counter(toc) " "; color: var(--muted); }
+.toc a { color: var(--ink); text-decoration-color: var(--faint); }
+
+main > section {
+  padding: 3rem 0;
+  border-top: var(--stroke) dashed var(--faint);
+}
+
+.aside {
+  color: var(--muted);
+  font-size: 0.92rem;
+  border-left: var(--stroke) solid var(--faint);
+  padding-left: 1rem;
+}
+
+.colophon { color: var(--muted); font-size: 0.9rem; padding-top: 2rem; border-top: var(--stroke) dashed var(--faint); }
+
+/* Maths */
+.katex { font-size: 1.08em; }
+.katex-display { overflow-x: auto; overflow-y: hidden; padding: 0.3em 0; margin: 1em auto; }
+
+/* ---------- Figures ---------- */
+
+.fig {
+  margin: 2rem auto;
+  padding: 1rem;
+  background: var(--ground-raised);
+  border: var(--stroke) solid var(--faint);
+  border-radius: calc(var(--radius) * 2);
+}
+.fig figcaption {
+  color: var(--muted);
+  font-size: 0.9rem;
+  margin-top: 0.8rem;
+  max-width: var(--measure);
+}
+.fig .loading, .fig .error { color: var(--muted); font-family: var(--font-display); padding: 2rem 0; text-align: center; }
+.fig .error { color: var(--red); }
+
+/* A row of controls above or below a board. */
+.controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0.6rem 0;
+}
+.controls .spacer { flex: 1; }
+
+button, .button {
+  font: inherit;
+  font-family: var(--font-display);
+  font-size: 0.8rem;
+  color: var(--ink);
+  background: transparent;
+  border: var(--stroke) solid var(--muted);
+  border-radius: var(--radius);
+  padding: 0.25rem 0.7rem;
+  min-height: 2.6rem; /* a comfortable touch target */
+  cursor: pointer;
+  touch-action: manipulation;
+}
+button:hover:not(:disabled) { border-color: var(--ink); }
+button:disabled { opacity: 0.4; cursor: default; }
+button[aria-pressed="true"], button[aria-checked="true"] {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: var(--ground);
+}
+button.primary { border-color: var(--yellow); color: var(--yellow); }
+button.primary:disabled { border-color: var(--muted); color: var(--muted); }
+
+.status {
+  font-weight: 700;
+  min-height: 1.6em;
+  margin: 0.4rem 0;
+}
+.status.win { color: var(--green); }
+.status.lose { color: var(--red); }
+
+/* A nimber, written ∗n as in the text. */
+.nimber {
+  font-family: var(--font-display);
+  color: var(--nimber);
+  border: 2px solid currentColor;
+  border-radius: var(--radius);
+  padding: 0 0.35em;
+  white-space: nowrap;
+}
+
+/* ---------- Boards (js/lib/board-view.js) ---------- */
+
+.board {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-height: 60vh;
+  margin: 0 auto;
+  overflow: visible;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+.board .track {
+  fill: none;
+  stroke: var(--faint);
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.board .track.live { stroke: var(--track); }
+.board .track.chosen { stroke: var(--select); opacity: 0.45; }
+
+.board .node { cursor: pointer; outline: none; }
+.board .node .hit { fill: transparent; touch-action: none; }
+.board .node .dot {
+  fill: var(--ink);
+  stroke: var(--ground);
+  stroke-width: 4;
+  transition: fill 120ms, r 120ms;
+}
+.board .node .ring { fill: none; stroke: var(--yellow); stroke-width: 3; opacity: 0; }
+.board .node:focus-visible .ring { opacity: 1; }
+.board .node.taken { cursor: default; }
+.board .node.taken .dot { fill: none; stroke: var(--faint); stroke-width: 3; stroke-dasharray: 4 4; }
+.board .node.blocked .dot { fill: var(--muted); }
+.board .node.selected .dot { fill: var(--select); }
+.board .node.hint .dot { fill: var(--hint); }
+.board .node.bot .dot { fill: var(--bot); }
+.board.static .node { cursor: default; }
+.board .label {
+  font-family: var(--font-display);
+  font-size: 14px;
+  fill: var(--ground);
+  text-anchor: middle;
+  dominant-baseline: central;
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .board .node .dot { transition: none; }
+}
+
+@media (max-width: 34rem) {
+  html { font-size: 106.25%; }
+  body { padding: 0 0.9rem 3rem; }
+  .fig { padding: 0.6rem; margin-left: -0.3rem; margin-right: -0.3rem; }
+}

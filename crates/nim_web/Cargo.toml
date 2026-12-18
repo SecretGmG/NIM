@@ -1,0 +1,19 @@
+[package]
+name = "nim_web"
+description = "WebAssembly bindings of the taking-game engine for the blog's figures"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+impartial.workspace = true
+taking_game.workspace = true
+# Keep in step with the wasm-bindgen CLI used by blog/build.sh.
+wasm-bindgen = "=0.2.130"
+js-sys = "0.3.107"
+console_error_panic_hook = "0.1.7"

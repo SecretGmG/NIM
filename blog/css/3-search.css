@@ -1,0 +1,131 @@
+/* Section 3: the search. */
+
+#search .panel {
+  display: grid;
+  grid-template-columns: minmax(8rem, 14rem) 1fr;
+  gap: 1rem 1.5rem;
+  align-items: center;
+}
+#search .small-board .board { max-height: 14rem; }
+
+/* Bars */
+#search .bars {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 0.5rem 0.8rem;
+  margin: 0;
+  align-items: center;
+}
+#search .bars dt { font-size: 0.9rem; color: var(--muted); }
+#search .bars dd {
+  margin: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.2rem 0.5rem;
+  min-width: 0;
+}
+#search .bars .bar {
+  display: block;
+  height: 1.1rem;
+  background: var(--track);
+  border-radius: 0 4px 4px 0;
+}
+#search .bars .bar.accent { background: var(--cyan); }
+#search .bars .value { font-weight: 700; font-variant-numeric: tabular-nums; }
+#search .bars .note { flex-basis: 100%; font-size: 0.8rem; color: var(--muted); }
+
+/* The stepper */
+#search .stepper {
+  display: grid;
+  grid-template-columns: 1fr minmax(9rem, 15rem);
+  gap: 1rem;
+  margin: 0.6rem 0;
+}
+#search .log-box {
+  position: relative;
+  height: 20rem;
+  overflow-y: auto;
+  border: 2px solid var(--faint);
+  border-radius: var(--radius);
+  padding: 0.4rem 0.5rem;
+  scroll-behavior: smooth;
+}
+#search .log {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  font-size: 0.88rem;
+  line-height: 1.45;
+}
+#search .log:focus-visible { outline: none; }
+#search .log-box:focus-within { border-color: var(--yellow); }
+#search .log li {
+  padding: 0.1rem 0.3rem 0.1rem calc(0.3rem + var(--depth) * 0.9rem);
+  border-left: 3px solid transparent;
+}
+#search .log li.open .q { color: var(--ink); }
+#search .log li:not(.open) .q { color: var(--muted); }
+#search .log li.current { border-left-color: var(--yellow); background: color-mix(in srgb, var(--yellow) 10%, transparent); }
+#search .log li.current .q { color: var(--ink); }
+#search .log .a { margin-left: 0.4rem; }
+#search .log .nimber { font-size: 0.85em; padding: 0 0.25em; }
+#search .yes, #search .no { font-family: var(--font-display); font-weight: 700; }
+#search .yes { color: var(--green); }
+#search .no { color: var(--red); }
+#search .why { color: var(--muted); font-size: 0.85em; margin-left: 0.4rem; }
+#search .why::before { content: "("; }
+#search .why::after { content: ")"; }
+#search p.why::before, #search p.why::after { content: none; }
+#search .piece-name { font-family: var(--font-display); color: var(--ink); }
+
+#search .pieces { display: flex; flex-direction: column; gap: 0.6rem; }
+#search .pieces figure { margin: 0; }
+#search .pieces figcaption { text-align: center; font-size: 0.85rem; color: var(--muted); }
+#search .pieces .board { max-height: 9rem; }
+
+/* The bound */
+#search .tiles {
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  padding: 0;
+  margin: 0 0 0.6rem;
+}
+#search .tiles li {
+  font-weight: 700;
+  min-width: 2.6rem;
+  text-align: center;
+  padding: 0.2rem 0.4rem;
+  border: var(--stroke) solid var(--faint);
+  border-radius: var(--radius);
+  color: var(--ink);
+}
+#search .tiles li.reached { color: var(--red); border-color: var(--red); text-decoration: line-through; }
+#search .tiles li.bound { color: var(--muted); border-style: dashed; text-decoration: line-through; }
+#search .tiles li.nimber { color: var(--nimber); border-color: var(--nimber); }
+#search .sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+@media (max-width: 34rem) {
+  #search .panel { grid-template-columns: 1fr; }
+  #search .small-board .board { max-height: 10rem; }
+  #search .stepper { grid-template-columns: 1fr; }
+  #search .stepper .pieces { flex-direction: row; flex-wrap: wrap; order: -1; justify-content: center; }
+  #search .pieces figure { flex: 0 1 9rem; }
+  #search .log-box { height: 16rem; }
+  #search .log li { padding-left: calc(0.2rem + var(--depth) * 0.45rem); }
+  #search .bars { grid-template-columns: 1fr; gap: 0.15rem; }
+  #search .bars dd { margin-bottom: 0.4rem; flex-wrap: wrap; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #search .log-box { scroll-behavior: auto; }
+}

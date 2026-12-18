@@ -1,0 +1,298 @@
+/* The play page (play.html): the board fills the window, the panel sits
+   beside it on a wide screen and below it on a phone. Colours come from
+   theme.css; boards reuse the article's .board classes from style.css. */
+
+html:has(body.play-page) { height: 100%; }
+body.play-page {
+  height: 100%;
+  padding: 0;
+  overflow: hidden;
+}
+
+.app {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 25rem;
+  height: 100vh;
+  height: 100dvh;
+}
+
+/* ---------- the board ---------- */
+
+.stage {
+  position: relative;
+  overflow: hidden;
+  min-height: 0;
+}
+.stage-board { position: absolute; inset: 0; }
+
+.play-board {
+  width: 100%;
+  height: 100%;
+  max-height: none;
+  touch-action: none;
+  cursor: default;
+}
+.play-board:focus-visible { outline-offset: -6px; }
+.play-board .node { cursor: inherit; }
+
+/* Dots that can still join the move: a cyan ring, as in NIM Studio. */
+.play-board .node.can-add .ring { opacity: 1; stroke: var(--cyan); }
+.play-board .node.selected .ring { opacity: 0; }
+/* The keyboard cursor. */
+.play-board.kbd:focus .node.focus .ring { opacity: 1; stroke: var(--yellow); stroke-dasharray: 6 4; }
+
+.play-board .track.picked-line { opacity: 0.85; }
+.play-board .stroke-preview {
+  fill: none;
+  stroke: var(--select);
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  opacity: 0.6;
+}
+.play-board .marquee {
+  fill: var(--select);
+  fill-opacity: 0.08;
+  stroke: var(--select);
+  stroke-width: 2;
+  stroke-dasharray: 6 5;
+  vector-effect: non-scaling-stroke;
+}
+
+/* The last move, in the mover's colour, with a letter: 1, 2, Y(ou) or B(ot). */
+.play-board .node.taken.last-0 .dot { stroke: var(--pink); stroke-width: 4; }
+.play-board .node.taken.last-1 .dot { stroke: var(--blue); stroke-width: 4; }
+.play-board .node.taken.last-bot .dot { stroke: var(--bot); stroke-width: 4; }
+.play-board .node.taken.last-0 .label { fill: var(--pink); }
+.play-board .node.taken.last-1 .label { fill: var(--blue); }
+.play-board .node.taken.last-bot .label { fill: var(--bot); }
+
+.play-board .node.hint .dot,
+.play-board .node.preview .dot { fill: var(--hint); }
+.play-board .node.preview .ring { opacity: 1; stroke: var(--hint); }
+.play-board .node.flash .dot { fill: var(--red); }
+
+/* Pieces of the board under live analysis, with their letters. */
+.play-board .node.part-0:not(.selected):not(.hint):not(.preview):not(.taken) .dot { fill: var(--pink); }
+.play-board .node.part-1:not(.selected):not(.hint):not(.preview):not(.taken) .dot { fill: var(--blue); }
+.play-board .node.part-2:not(.selected):not(.hint):not(.preview):not(.taken) .dot { fill: var(--orange); }
+.play-board .node.part-3:not(.selected):not(.hint):not(.preview):not(.taken) .dot { fill: var(--purple); }
+.play-board .node.part-4:not(.selected):not(.hint):not(.preview):not(.taken) .dot { fill: var(--teal); }
+.play-board .node.part-5:not(.selected):not(.hint):not(.preview):not(.taken) .dot { fill: var(--rock); }
+.play-board .node.blocked .label { fill: var(--ground); }
+
+.stage-top {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  padding: 0.6rem 0.9rem;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.3rem 1rem;
+  pointer-events: none;
+  background: linear-gradient(var(--ground), transparent);
+}
+.stage-top > * { pointer-events: auto; }
+.stage-status {
+  margin: 0;
+  font-weight: 700;
+  min-height: 1.6em;
+}
+.stage-status.win { color: var(--green); }
+.stage-status.lose { color: var(--red); }
+.stage-status .muted { color: var(--muted); font-weight: 400; }
+
+.thinking {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  color: var(--cyan);
+  font-size: 0.9rem;
+}
+.thinking[hidden] { display: none; }
+.thinking button { min-height: 2.2rem; }
+.spinner {
+  width: 0.9rem;
+  height: 0.9rem;
+  border: var(--stroke) solid var(--cyan);
+  border-radius: 2px;
+  animation: spin 1.2s steps(4, end) infinite;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+
+.stage-empty {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  margin: 0;
+  max-width: 20rem;
+  text-align: center;
+  color: var(--muted);
+  pointer-events: none;
+}
+
+.stage-view {
+  position: absolute;
+  right: 0.7rem;
+  bottom: 0.7rem;
+  display: flex;
+  gap: 0.4rem;
+}
+.stage-view button { background: var(--ground); min-width: 2.6rem; }
+
+.notice {
+  position: absolute;
+  left: 0.7rem;
+  bottom: 0.7rem;
+  right: 11rem;
+  margin: 0;
+  padding: 0.4rem 0.7rem;
+  background: var(--ground-raised);
+  border: var(--stroke) solid var(--faint);
+  border-radius: var(--radius);
+  font-size: 0.9rem;
+  opacity: 0;
+  transition: opacity 200ms;
+  pointer-events: none;
+  width: fit-content;
+}
+.notice.show { opacity: 1; }
+.notice.error { border-color: var(--red); }
+
+.chip {
+  display: inline-block;
+  min-width: 1.5em;
+  text-align: center;
+  border-radius: var(--radius);
+  color: var(--ground);
+  font-family: var(--font-display);
+  font-size: 0.85em;
+  padding: 0 0.2em;
+}
+.chip.p0 { background: var(--pink); }
+.chip.p1 { background: var(--blue); }
+.chip.bot { background: var(--bot); }
+
+/* ---------- the panel ---------- */
+
+.panel {
+  overflow-y: auto;
+  padding: 1rem 1.1rem 2rem;
+  background: var(--ground-raised);
+  border-left: var(--stroke) dashed var(--faint);
+  font-size: 0.95rem;
+  overscroll-behavior: contain;
+}
+.panel-head { margin-bottom: 0.6rem; }
+.panel-head h1 {
+  font-size: 1.5rem;
+  margin: 0.3rem 0 0;
+}
+.back { font-family: var(--font-display); font-size: 0.8rem; }
+.panel-title {
+  font-size: 0.9rem;
+  margin: 1.2rem 0 0.4rem;
+  color: var(--muted);
+}
+.panel-part { margin-top: 0.4rem; }
+.panel p { margin: 0.4rem 0; }
+.panel .controls { margin: 0.5rem 0; }
+.mode button { min-width: 5.5rem; }
+.tool-help, .preset-help, .counts, .analysis-quiet, .small { color: var(--muted); font-size: 0.88rem; }
+.muted { color: var(--muted); }
+.error { color: var(--red); }
+
+.preset {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 0.5rem;
+}
+.preset-sizes { display: contents; }
+.field { display: flex; flex-direction: column; font-size: 0.75rem; color: var(--muted); gap: 0.15rem; }
+.field span { font-family: var(--font-display); }
+.field input, .field select, .link-field {
+  font: inherit;
+  font-size: 0.95rem;
+  color: var(--ink);
+  background: var(--ground);
+  border: var(--stroke) solid var(--faint);
+  border-radius: var(--radius);
+  padding: 0.3rem 0.4rem;
+  min-height: 2.6rem;
+}
+.field input[type="number"] { width: 4.4rem; }
+.field input[type="text"] { width: 7rem; }
+.link-field { width: 100%; font-family: var(--font-mono); font-size: 0.75rem; }
+
+.turn { margin: 0.6rem 0; }
+.hint-text { min-height: 1.2em; }
+
+.nimber-line, .selection-line { font-size: 0.95rem; }
+.selection-line.good { color: var(--green); }
+.parts-table { border-collapse: collapse; margin: 0.3rem 0; font-variant-numeric: tabular-nums; }
+.parts-table th, .parts-table td { padding: 0.15rem 0.6rem 0.15rem 0; text-align: left; font-weight: 400; }
+.parts-table thead th { color: var(--muted); font-size: 0.75rem; font-family: var(--font-display); }
+.parts-table tr.total > * { border-top: var(--stroke) solid var(--track); padding-top: 0.3rem; }
+.parts-table tr.total th { font-family: var(--font-display); color: var(--muted); }
+.piece {
+  display: inline-block;
+  min-width: 1.6em;
+  text-align: center;
+  border-radius: var(--radius);
+  color: var(--ground);
+  font-family: var(--font-display);
+}
+.piece.part-0 { background: var(--pink); }
+.piece.part-1 { background: var(--blue); }
+.piece.part-2 { background: var(--orange); }
+.piece.part-3 { background: var(--purple); }
+.piece.part-4 { background: var(--teal); }
+.piece.part-5 { background: var(--rock); }
+
+.winning-moves {
+  list-style: none;
+  padding: 0;
+  margin: 0.3rem 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+.winning-moves button { border-color: var(--green); color: var(--green); font-size: 0.75rem; }
+.winning-none { color: var(--muted); }
+
+.keys { margin-top: 1.4rem; color: var(--muted); font-size: 0.88rem; }
+.keys summary { cursor: pointer; font-family: var(--font-display); color: var(--ink); font-size: 0.8rem; }
+.keys ul { padding-left: 1.1rem; }
+.keys li { margin: 0.3rem 0; }
+
+/* ---------- phones: the board on top, the panel below ---------- */
+
+@media (max-width: 56rem) {
+  .app {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) auto;
+  }
+  .panel {
+    max-height: 44vh;
+    max-height: 44dvh;
+    border-left: none;
+    border-top: var(--stroke) dashed var(--faint);
+    padding: 0.6rem 0.9rem 1.5rem;
+  }
+  .panel-head { display: flex; align-items: baseline; gap: 0.8rem; flex-wrap: wrap; }
+  .panel-head h1 { font-size: 1.1rem; margin: 0; }
+  .notice { right: 0.7rem; bottom: 3.8rem; }
+  .stage-top { padding: 0.4rem 0.6rem; font-size: 0.92rem; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spinner { animation: none; }
+  .notice { transition: none; }
+}
+
+/* Panels and buttons hidden by the page stay hidden whatever their display. */
+.play-page [hidden] { display: none !important; }

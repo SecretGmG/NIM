@@ -1,0 +1,208 @@
+/* Styles for section 4 only. Start every selector with #canon. */
+
+/* Colour classes for dots, lines and tags: c0 … c5 in the order the brief gives. */
+#canon .c0 { --paint: var(--pink); }
+#canon .c1 { --paint: var(--blue); }
+#canon .c2 { --paint: var(--orange); }
+#canon .c3 { --paint: var(--purple); }
+#canon .c4 { --paint: var(--teal); }
+#canon .c5 { --paint: var(--rock); }
+#canon .board .node:is(.c0, .c1, .c2, .c3, .c4, .c5) .dot { fill: var(--paint); }
+#canon .board .track.live:is(.c0, .c1, .c2, .c3, .c4, .c5) { stroke: var(--paint); opacity: 0.8; }
+#canon .board .tag {
+  font-family: var(--font-display);
+  font-size: 20px;
+  fill: var(--paint);
+  text-anchor: middle;
+  dominant-baseline: central;
+}
+
+/* A board next to its normal form; stacked on narrow screens. */
+#canon .side-by-side {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  gap: 1rem;
+  align-items: center;
+}
+@media (max-width: 34rem) {
+  #canon .side-by-side { grid-template-columns: 1fr; }
+}
+#canon .form { min-width: 0; }
+#canon .form-title {
+  font-family: var(--font-body);
+  color: var(--muted);
+  font-size: 0.9rem;
+  margin: 0.6rem 0 0.3rem;
+}
+#canon .form-table {
+  display: inline-grid;
+  gap: 3px;
+}
+#canon .form-table span {
+  width: 14px;
+  height: 14px;
+  border: 2px solid var(--faint);
+  border-radius: 2px;
+}
+#canon .form-table span.on { background: var(--ink); border-color: var(--ink); }
+#canon .form-table span.count {
+  border: none;
+  width: auto;
+  height: auto;
+  font-family: var(--font-display);
+  font-size: 0.7rem;
+  color: var(--muted);
+}
+#canon .fingerprint {
+  color: var(--nimber);
+  font-size: 0.85rem;
+  word-break: break-all;
+}
+#canon .written {
+  font-family: var(--font-mono);
+  font-size: 0.85rem;
+  color: var(--muted);
+  margin: 0.4rem 0;
+}
+
+/* Twins collapse into one dot with a count. */
+#canon #fig-canon-twins .board .node {
+  transition: transform 450ms ease, opacity 300ms;
+}
+#canon #fig-canon-twins .board .node.instant { transition: none; }
+#canon #fig-canon-twins .board .node.hidden-twin { opacity: 0; }
+#canon #fig-canon-twins .board .node.merged .dot { r: 24px; }
+#canon #fig-canon-twins .board .count {
+  font-family: var(--font-display);
+  font-size: 15px;
+  fill: var(--ground);
+  text-anchor: middle;
+  dominant-baseline: central;
+  pointer-events: none;
+}
+#canon .size { font-family: var(--font-display); min-width: 8.5em; text-align: center; }
+#canon .facts {
+  display: grid;
+  grid-template-columns: auto auto;
+  justify-content: start;
+  gap: 0.2rem 1.2rem;
+  margin: 0.6rem 0 0;
+}
+#canon .facts dt { color: var(--muted); }
+#canon .facts dd { margin: 0; font-family: var(--font-display); color: var(--ink); }
+
+/* Tags at the ends of lines: a letter for a colour, a name or a number. */
+#canon .board .tag-holder { cursor: pointer; outline: none; }
+#canon .board .tag-hit { fill: transparent; }
+#canon .board .tag-ring { fill: none; stroke: transparent; stroke-width: 3; }
+#canon .board .tag-holder:focus-visible .tag-ring { stroke: var(--yellow); }
+#canon .board .node:focus-visible .ring { opacity: 1; }
+
+/* Marks for the picked item and the items it is compared with. */
+#canon .board .node.picked .ring,
+#canon .board .tag-holder.picked .tag-ring { opacity: 1; stroke: var(--yellow); }
+#canon .board .node.same .ring,
+#canon .board .tag-holder.same .tag-ring { opacity: 1; stroke: var(--ink); stroke-dasharray: 6 4; }
+#canon .board .node.split .ring,
+#canon .board .tag-holder.split .tag-ring { opacity: 1; stroke: var(--muted); stroke-dasharray: 2 4; }
+#canon .board .track.live.picked { stroke: var(--yellow); opacity: 1; }
+
+/* Choosing: the tied group to branch on, and the lines chosen so far. */
+#canon .board .pick-line {
+  fill: none;
+  stroke: var(--ink);
+  stroke-width: 30;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-dasharray: 6 7;
+  opacity: 0.55;
+  cursor: pointer;
+}
+#canon .board .tag-holder.tied .tag-ring { stroke: var(--ink); stroke-dasharray: 5 4; }
+#canon .board .track.live.chosen { stroke: var(--yellow); opacity: 1; }
+#canon .board .tag-holder.chosen .tag { fill: var(--yellow); }
+#canon .board .tag-holder.chosen .tag-ring { stroke: var(--yellow); }
+#canon .board .arrow { fill: none; stroke: var(--yellow); stroke-width: 4; }
+#canon .board .arrow-casing { fill: none; stroke: var(--ground); stroke-width: 9; opacity: 0.8; }
+#canon .board .arrow-start { fill: var(--yellow); stroke: var(--ground); stroke-width: 3; }
+#canon .board .arrow-head { fill: var(--yellow); }
+#canon .board .tag-holder:not(.tied) { cursor: default; }
+#fig-canon-colours .board .tag-holder:not(.tied) { cursor: pointer; }
+
+/* A colour as a chip: dots show their number, lines their letter. */
+#canon .chip {
+  display: inline-grid;
+  place-items: center;
+  min-width: 1.7em;
+  height: 1.7em;
+  padding: 0 0.25em;
+  margin: 0 0.12em;
+  border-radius: var(--radius);
+  background: var(--paint);
+  color: var(--ground);
+  font-family: var(--font-display);
+  font-size: 0.8rem;
+  vertical-align: middle;
+}
+#canon .chip.dot { border-radius: 50%; }
+#canon .why { min-width: 0; }
+#canon .why p { margin: 0.4rem 0; }
+#canon .why-title { font-weight: bold; }
+#canon .hint-text { color: var(--muted); }
+#canon .recipe {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 0.4rem 0.6rem;
+  margin: 0.6rem 0;
+}
+#canon .recipe-part { display: inline-flex; flex-direction: column; gap: 0.2rem; }
+#canon .recipe-label { font-size: 0.75rem; color: var(--muted); }
+#canon .recipe-op { font-family: var(--font-display); color: var(--muted); padding-bottom: 0.2rem; }
+#canon .chips { display: inline-flex; flex-wrap: wrap; gap: 0.15rem; }
+
+/* Write-ups with their lines named. */
+#canon .form-table .row-label {
+  border: none;
+  width: auto;
+  height: auto;
+  padding-right: 0.3rem;
+  font-family: var(--font-display);
+  font-size: 0.7rem;
+  line-height: 14px;
+  color: var(--muted);
+}
+#canon .form-table.small span:not(.row-label):not(.count) { width: 10px; height: 10px; }
+#canon .form-table.small .row-label { line-height: 10px; font-size: 0.6rem; }
+#canon .choices-label { font-family: var(--font-display); color: var(--muted); align-self: center; }
+
+/* Numberings reached by hand, and the engine's run. */
+#canon .reached h4,
+#canon .run h4 { font-family: var(--font-display); font-weight: normal; margin: 1rem 0 0.4rem; }
+#canon .numberings {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(13rem, 1fr));
+  gap: 0.8rem;
+}
+#canon .numberings li {
+  border: var(--stroke) solid var(--faint);
+  border-radius: var(--radius);
+  padding: 0.5rem 0.7rem;
+}
+#canon .numberings li.current { border-color: var(--yellow); }
+#canon .numberings p { margin: 0.2rem 0 0.4rem; }
+#canon .numbering-title { font-size: 0.9rem; }
+#canon .badge { font-size: 0.85rem; margin-right: 0.6rem; }
+#canon .badge.smallest { color: var(--green); }
+#canon .badge.equal { color: var(--ink); }
+#canon .badge.larger { color: var(--muted); }
+#canon .events { padding-left: 1.4rem; }
+#canon .events li { margin-bottom: 0.6rem; }
+#canon .events p { margin: 0 0 0.3rem; }
+
+@media (prefers-reduced-motion: reduce) {
+  #canon #fig-canon-twins .board .node { transition: none; }
+}

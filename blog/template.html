@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>The last one wins · solving taking games</title>
+  <meta name="description" content="A game where you take dots that sit on one line, and how a computer plays it perfectly. With boards you can play on.">
+  <meta name="color-scheme" content="dark">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%230c0b10'/%3E%3Ccircle cx='5' cy='8' r='3' fill='%23f4efe6'/%3E%3Ccircle cx='11' cy='8' r='3' fill='%23e8508c'/%3E%3C/svg%3E">
+  <link rel="preload" href="fonts/atkinson-hyperlegible-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="fonts/silkscreen-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="modulepreload" href="pkg/nim_web.js">
+  <link rel="stylesheet" href="vendor/katex/katex.min.css">
+  <link rel="stylesheet" href="css/theme.css">
+  <link rel="stylesheet" href="css/style.css">
+  <!-- SECTION_CSS -->
+  <style>
+    /* Here and not in css/style.css: url(#id) must point into this document. */
+    .wobble { filter: url(#wobble-0); }
+    .boil { animation: boil 0.6s steps(1, end) infinite; }
+    @keyframes boil {
+      0% { filter: url(#wobble-0); }
+      33% { filter: url(#wobble-1); }
+      66% { filter: url(#wobble-2); }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .boil { animation: none; filter: url(#wobble-0); }
+    }
+  </style>
+</head>
+<body>
+  <!-- Hand-drawn wobble: three slightly different displacements, cycled by .boil. -->
+  <svg class="defs" aria-hidden="true" focusable="false">
+    <filter id="wobble-0" x="-5%" y="-5%" width="110%" height="110%">
+      <feTurbulence type="fractalNoise" baseFrequency="0.03" numOctaves="2" seed="1"/>
+      <feDisplacementMap in="SourceGraphic" scale="4" xChannelSelector="R" yChannelSelector="G"/>
+    </filter>
+    <filter id="wobble-1" x="-5%" y="-5%" width="110%" height="110%">
+      <feTurbulence type="fractalNoise" baseFrequency="0.03" numOctaves="2" seed="7"/>
+      <feDisplacementMap in="SourceGraphic" scale="4" xChannelSelector="R" yChannelSelector="G"/>
+    </filter>
+    <filter id="wobble-2" x="-5%" y="-5%" width="110%" height="110%">
+      <feTurbulence type="fractalNoise" baseFrequency="0.03" numOctaves="2" seed="13"/>
+      <feDisplacementMap in="SourceGraphic" scale="4" xChannelSelector="R" yChannelSelector="G"/>
+    </filter>
+  </svg>
+
+  <header class="masthead">
+    <p class="kicker">taking games</p>
+    <h1>The last one wins</h1>
+    <p class="lede">A small game about taking dots off a board, and an account of how a program can play it perfectly. The boards on this page run the actual solver in your browser, and in the <a href="play.html">playground</a> you can draw boards of your own, play them against a friend or the bot, and analyse them.</p>
+    <nav aria-label="Contents">
+      <ol class="toc">
+        <!-- TOC -->
+      </ol>
+    </nav>
+  </header>
+
+  <main>
+<!-- SECTIONS -->
+  </main>
+
+  <footer class="colophon">
+    <p>The solver is written in Rust and runs here as WebAssembly. Source: <a href="https://github.com/SecretGmG/NIM">github.com/SecretGmG/NIM</a>.</p>
+  </footer>
+</body>
+</html>

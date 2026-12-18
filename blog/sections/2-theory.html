@@ -1,0 +1,76 @@
+<section id="theory">
+  <h2><span class="tile">2</span> Impartial games and the addition rule</h2>
+
+  <p>The dots on the board belong to neither player, so in every position both players have exactly the same moves available. Games with this property are called <em>impartial</em>, and everything in this section holds for any impartial game in which every play comes to an end. Before turning to nimbers it helps to settle the simpler question of who wins.</p>
+
+  <h3>Winning and losing</h3>
+  <p>The game is over when no dots are left, and the player who would have to move at that point has lost, because the other player took the last dot. Every other position can be classified by working backwards from there. A position is a <strong>loss</strong> for the player to move if every move leads to a position that is a win for the opponent, and it is a <strong>win</strong> if at least one move leads to a position that is a loss for the opponent. Since every move takes at least one dot, all positions reachable from a given one are smaller, and classifying positions in order of size never meets a position whose moves are still unclassified.</p>
+
+  <figure class="fig" id="fig-theory-backwards">
+    <div data-figure="backwards"></div>
+    <figcaption>A 2×2 grid and every position it can reach, with mirror images merged. Each label follows from the labels in the rows below it, and the full grid turns out to be a loss for the player who starts.</figcaption>
+  </figure>
+
+  <h3>Why win and loss are not enough</h3>
+  <p>Boards fall apart during play. In the figure, taking the corner out of three dots leaves two dots that share no line, and from then on they are two separate pieces, since a move can only touch one of them. It would be convenient to classify each piece on its own and then combine the results, but the labels win and loss do not carry enough information for that. A single dot is a win, because you take it. Two single dots are a loss, because whichever one you take, your opponent takes the other. A single dot next to a pair of dots on a line is a win again, since you can take one dot of the pair and leave your opponent with two single dots. Both boards consist of two winning pieces, and yet one of them is a loss and the other a win.</p>
+
+  <figure class="fig" id="fig-theory-pairs">
+    <div data-figure="pairs"></div>
+    <figcaption>Five pieces, each of which is a win on its own. Every cell of the table puts two of them side by side, and picking a cell shows the resulting board. Two winning pieces can add up to a win or to a loss, so the labels of the pieces do not determine the label of the whole.</figcaption>
+  </figure>
+
+  <h3>Nim heaps and the mex rule</h3>
+  <p>A finer label is needed, and it is defined with the help of the simplest boards there are. A single line with \( n \) dots on it is called a <em>heap</em> of size \( n \), after the piles of stones in Nim, and a move in a heap takes any number of its dots.</p>
+  <p>For a set \( S \) of numbers, let \( \operatorname{mex}(S) \) be the smallest of the numbers 0, 1, 2, … that does not occur in \( S \) (the name is short for "minimal excluded"). Write \( P \to P' \) when the position \( P' \) can be reached from \( P \) in one move. The <strong>nimber</strong> \( g(P) \) of a position \( P \) is defined by</p>
+  \[ g(P) = \operatorname{mex}\,\{\, g(P') : P \to P' \,\}. \]
+  <p>The empty board has no moves, so its set is empty and its nimber is <span class="nimber">∗0</span>. Every other position gets its nimber from those of smaller positions, in the same way as wins and losses were assigned above.</p>
+  <p>A heap of size \( n \) has nimber \( n \). Its moves lead to the heaps of size \( 0, 1, \dots, n - 1 \), and if those have the nimbers \( 0 \) to \( n - 1 \), the smallest number missing from the set is \( n \).</p>
+  <p>The nimber contains the earlier classification, because a position is a loss for the player to move exactly when its nimber is <span class="nimber">∗0</span>. By definition, a position with nimber 0 has no move to a position with nimber 0. A position with any other nimber does have such a move, since 0 is smaller than its nimber and must therefore occur among the nimbers of the positions it can move to. These are the two rules for loss and win with "nimber 0" in place of "loss", and they start from the same empty board, so they produce the same labels.</p>
+
+  <figure class="fig" id="fig-theory-mex">
+    <div data-figure="mex"></div>
+    <figcaption>The moves of a board, sorted by the nimber of the position they leave. The first empty slot is the nimber of the board. Picking dots or pressing a slot shows a move, and <em>Play it</em> makes the move, so that you can look one level further down.</figcaption>
+  </figure>
+
+  <p>Two properties of a position with nimber \( n \) follow directly from the definition, and they are all that the proof below uses. The position has a move to a position of every smaller nimber \( 0, \dots, n - 1 \), since otherwise the mex would be smaller than \( n \), and it has no move to a position of nimber \( n \). In this respect it behaves like a heap of size \( n \). It may have further moves that a heap does not have, namely to positions of larger nimber. The 2×3 grid, for example, has nimber <span class="nimber">∗1</span> and can still move to <span class="nimber">∗3</span>, <span class="nimber">∗4</span> and <span class="nimber">∗5</span>. Such moves gain nothing, because from a position of larger nimber the opponent can move straight back to the nimber the mover started from.</p>
+
+  <h3>Sums</h3>
+  <p>The <em>sum</em> \( G + H \) of two games is played by putting them side by side. A move in the sum is a move in one of the two games and leaves the other one untouched, and a player who cannot move in either game has lost. A board that has fallen into pieces is the sum of its pieces, and Nim with three heaps is the sum of three heaps.</p>
+
+  <h3>XOR</h3>
+  <p>The rule for sums uses an operation on numbers that is called XOR (short for "exclusive or") and written \( \oplus \). To compute \( x \oplus y \), write both numbers in binary, one above the other, and add each column on its own without carrying, so that 1 + 1 gives 0. Put differently, a column of the result holds a 1 exactly when the two numbers differ in that column. Most programming languages write this operation as <code>^</code>. For example, \( 5 \oplus 3 = 6 \):</p>
+  \[ \begin{array}{rr} & 101 \\ \oplus & 011 \\ \hline & 110 \end{array} \]
+  <p>Three properties can be read off the columns. Numbers can be combined in any order and grouping, \( x \oplus 0 = x \), and \( x \oplus x = 0 \). Together they imply that combining with the same number twice gives back the original, \( (x \oplus y) \oplus y = x \).</p>
+
+  <h3>The addition rule</h3>
+  <p><strong>Theorem.</strong> The nimber of a sum is the XOR of the nimbers of its parts:</p>
+  \[ g(G + H) = g(G) \oplus g(H). \]
+  <p>In the figure below you can play against the bot on a board that falls apart quickly. After every move the figure shows the nimber of each piece, their XOR, and the nimber of the whole board computed from the definition alone.</p>
+
+  <figure class="fig" id="fig-theory-sum">
+    <div data-figure="sum"></div>
+    <figcaption>Each letter marks one piece and is followed by the nimber of that piece. The bottom line of the column is their XOR, and the check underneath is the nimber of the whole board, computed from the definition without splitting the board.</figcaption>
+  </figure>
+
+  <p><strong>Proof.</strong> Write \( a = g(G) \) and \( b = g(H) \). The proof is by induction on the number of dots, so we assume that the theorem holds for all sums with fewer dots than \( G + H \) and show that \( g(G + H) = a \oplus b \). For two empty boards the statement reads \( 0 = 0 \oplus 0 \).</p>
+  <p>A move in \( G + H \) leads to \( G' + H \) or to \( G + H' \), where \( G' \) and \( H' \) stand for \( G \) and \( H \) after one move. Both sums have fewer dots, so by the induction hypothesis their nimbers are \( a' \oplus b \) and \( a \oplus b' \), with \( a' = g(G') \) and \( b' = g(H') \). By the definition of the mex, two things have to be shown: no move leads to nimber \( a \oplus b \), and for every number \( c < a \oplus b \) some move leads to nimber \( c \).</p>
+  <ol class="proof">
+    <li><strong>No move leads to \( a \oplus b \).</strong> A move in \( G \) leads to nimber \( a' \oplus b \), and \( a' \neq a \) because \( G \) has no move to a position of its own nimber. If \( a' \oplus b \) were equal to \( a \oplus b \), combining both sides with \( b \) would give \( a' = a \). The same argument applies to a move in \( H \).</li>
+    <li><strong>The difference \( d \).</strong> Let \( c < a \oplus b \), and let \( d = c \oplus (a \oplus b) \) be the number that has a 1 in exactly the columns in which \( c \) and \( a \oplus b \) differ. Consider the highest of these columns. Above it the two numbers agree, and since \( c \) is the smaller one, it has a 0 in this column where \( a \oplus b \) has a 1.</li>
+    <li><strong>The piece to move in.</strong> A 1 in a column of \( a \oplus b \) means that exactly one of \( a \) and \( b \) has a 1 there, and we may assume that it is \( a \). Then \( a \oplus d \) has a 0 in this column and agrees with \( a \) in all higher columns, so \( a \oplus d < a \).</li>
+    <li><strong>The move.</strong> Since \( G \) has a move to a position of every nimber below \( a \), there is a move to some \( G' \) with \( g(G') = a \oplus d \). By the induction hypothesis the sum \( G' + H \) has nimber \( (a \oplus d) \oplus b = (a \oplus b) \oplus d = c \).</li>
+  </ol>
+  <p>The moves of \( G + H \) therefore lead to every nimber below \( a \oplus b \) and never to \( a \oplus b \) itself, which means that \( g(G + H) = a \oplus b \). For sums of more than two pieces, add one piece at a time. ∎</p>
+
+  <figure class="fig" id="fig-theory-proof">
+    <div data-figure="proof"></div>
+    <figcaption>Steps 2 to 4 of the proof for two Nim heaps. Choose the nimbers \( a \) and \( b \) and a target \( c \). The highest column of \( d \) decides in which heap the move is made, and the green dots are the ones the move takes.</figcaption>
+  </figure>
+
+  <h3>Two consequences</h3>
+  <p><strong>Equal pieces cancel.</strong> Because \( x \oplus x = 0 \), two pieces with the same nimber form a sum with nimber 0, which is a loss for the player to move. When the two pieces are copies of each other this can be seen directly, since the opponent can answer every move with the same move in the other copy. In the table of pairs above, the five pieces have the nimbers <span class="nimber">∗1</span>, <span class="nimber">∗2</span>, <span class="nimber">∗3</span>, <span class="nimber">∗3</span> and <span class="nimber">∗1</span>, and the losing cells are exactly the pairs with equal nimbers. Copying moves also works inside a single piece when the piece has a suitable symmetry, which is the subject of <a href="#symmetry">section 5</a>.</p>
+  <p><strong>Winning moves.</strong> A winning move is one after which the XOR of all pieces is 0. In Nim with heaps of 3, 4 and 5 the XOR is \( 3 \oplus 4 \oplus 5 = 2 \), and taking two dots from the heap of 3 leaves \( 1 \oplus 4 \oplus 5 = 0 \). On any board, steps 2 to 4 of the proof with \( c = 0 \) say where to look: choose a piece whose nimber has a 1 in the highest column of the total, and move in it to a position whose nimber is the old nimber of the piece XOR the total.</p>
+  <p>With the theorem, playing well comes down to knowing the nimber of every connected piece. Computing a nimber from the definition means looking at every position the piece can reach, which is the expensive part, and the <a href="#search">next section</a> describes how the solver avoids most of that work.</p>
+
+  <script type="module" src="js/2-theory.js"></script>
+</section>
