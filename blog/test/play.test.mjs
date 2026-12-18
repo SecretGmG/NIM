@@ -1,5 +1,9 @@
-// Checks the play page's plain modules (js/play/*) under node, and that they
-// agree with the engine: npm test (after sh build.sh).
+// Checks the play page's engine side under node: the Studio binding that
+// js/play/* drives, the way the page drives it. npm test (after sh build.sh).
+// The studio's own rules are tested in Rust (crates/nim_studio); this file
+// checks what the page relies on: links from the old page still open, the
+// touch tools work, questions and answers flow through JSON, and files and
+// settings come back as they were saved.
 
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -7,295 +11,204 @@ import { resolve } from 'node:path';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 
-import { decodeBoard, encodeBoard } from '../js/play/codec.js';
-import * as G from '../js/play/game.js';
-import * as M from '../js/play/model.js';
-import { Session, bestHint } from '../js/play/session.js';
-import { lineShape, shapeDistance } from '../js/play/shape.js';
-
 const pkg = process.env.BLOG_DIST
   ? pathToFileURL(resolve(process.env.BLOG_DIST, 'pkg') + '/')
   : new URL('../dist/pkg/', import.meta.url);
 const nim = await import(new URL('nim_web.js', pkg));
 nim.initSync({ module: readFileSync(new URL('nim_web_bg.wasm', pkg)) });
 
-/** As boardData in js/lib/engine.js (which imports the engine from the page's own folder). */
-function boardData(board) {
-  const lines = [];
-  for (let i = 0; i < board.lineCount(); i++) lines.push(Array.from(board.line(i)));
-  return { labels: Array.from(board.labels()), lines, xy: Array.from(board.layout()) };
+// Links made by the page before the studio moved into the engine.
+const OLD = {
+  five: '1.BQAAFAAUAB0aIU8DAwAAAAICAAMAAgA', // 5 dots, lines [0,1,2], [2,3], [0,3,4]
+  empty: '1.AAA',
+  rect34: '1.DB0TABQAFBQnABQAFBQnABQAFBQnABQAFAcEAAICAgQBAgICBAICAgIDAAAAAwMAAAMGAAADCQAA',
+};
+
+/** A studio on a 1000 × 800 board, as the page sets it up. */
+function studio() {
+  const s = new nim.Studio();
+  s.resize(1000, 800, 60, 60);
+  return s;
 }
 
-/** A board of `n` dots in a row and the given lines (by index). */
-function drawn(n, lines) {
-  let board = M.emptyBoard();
-  for (let i = 0; i < n; i++) board = M.addDot(board, i, (i * 7) % 3).board;
-  for (const line of lines) board = M.addLine(board, line).board ?? board; // duplicates are skipped
-  return board;
+let clock = 0;
+const now = () => (clock += 0.05);
+const view = (s) => JSON.parse(s.view(now()));
+const counts = (s) => view(s).edit.counts;
+const live = (s) => view(s).board.dots.filter((d) => d.live);
+
+/** Answers every open question at once, as the worker would. */
+function answerAll(s) {
+  let n = 0;
+  for (let round = 0; round < 20; round++) {
+    const open = JSON.parse(s.queries());
+    if (!open.length) return n;
+    for (const { id, query } of open) {
+      assert.ok(s.answer(now(), id, nim.solveQuery(JSON.stringify(query))));
+      n++;
+    }
+  }
+  throw new Error('the questions never ran out');
 }
 
-const engineBoard = (board, taken = new Set()) => nim.Board.fromLines(M.position(board, taken).lines);
-const rect = (rows, cols) => M.fromEngineData(boardData(nim.Board.rect(rows, cols)));
-
-// A small deterministic random generator, so failures repeat.
-function random(seed) {
-  return () => {
-    seed = (seed * 1103515245 + 12345) % 2147483648;
-    return seed / 2147483648;
-  };
-}
-
-test('editing: lines, deleting dots, the dot limit', () => {
-  let board = drawn(5, [[0, 1, 2], [2, 3]]);
-  assert.deepEqual(board.lines, [[0, 1, 2], [2, 3]]);
-  assert.match(M.addLine(board, [2, 3]).error, /already a line/);
-  assert.match(M.addLine(board, [4]).error, /at least two/);
-  // Deleting a dot shrinks its lines; a line left with one dot goes.
-  board = M.removeDots(board, [3]);
-  assert.deepEqual(board.lines, [[0, 1, 2]]);
-  board = M.removeDots(board, [0, 1]);
-  assert.deepEqual(board.lines, []);
-  assert.equal(board.dots.length, 2);
-  // At most 128 dots.
-  let full = M.emptyBoard();
-  for (let i = 0; i < M.MAX_DOTS; i++) full = M.addDot(full, i, 0).board;
-  const refused = M.addDot(full, 0, 1);
-  assert.equal(refused.board, undefined);
-  assert.match(refused.error, /at most 128 dots/);
-});
-
-test('legal moves agree with the engine, loose dots included', () => {
-  const next = random(7);
-  for (let round = 0; round < 60; round++) {
-    const n = 3 + Math.floor(next() * 7);
-    const lines = [];
-    for (let l = 0; l < 1 + next() * 4; l++) {
-      const line = [...Array(n).keys()].filter(() => next() < 0.45);
-      if (line.length >= 2) lines.push(line);
-    }
-    const board = drawn(n, lines);
-    const taken = new Set([...Array(n).keys()].filter(() => next() < 0.25));
-    const live = [...Array(n).keys()].filter((id) => !taken.has(id));
-    if (live.length === 0) continue;
-    const engine = engineBoard(board, taken);
-    const pos = M.position(board, taken);
-    // Every subset of up to 3 live dots.
-    for (const a of live) {
-      for (const b of live) {
-        for (const c of live) {
-          const take = [...new Set([a, b, c])];
-          assert.equal(M.isMove(board, taken, take), engine.isMove(M.toLabels(pos, take)), `${JSON.stringify(board.lines)} taken ${[...taken]} take ${take}`);
-        }
-      }
-    }
-    // A loose dot can be taken on its own.
-    for (const id of live) assert.ok(M.isMove(board, taken, [id]));
+const tap = (s, x, y, button = 0, touch = true) => {
+  s.pointerDown(now(), x, y, button, false, touch);
+  s.pointerUp(now(), x, y, button);
+};
+const swipe = (s, points, touch = true) => {
+  s.pointerDown(now(), ...points[0], 0, false, touch);
+  for (const [x, y] of points.slice(1)) {
+    // In small steps, as a finger moves.
+    for (let k = 1; k <= 8; k++) s.pointerMove(now(), x, y, false, touch);
   }
+  s.pointerUp(now(), ...points.at(-1), 0);
+};
+
+test('links made by the old page open as they were', () => {
+  const s = studio();
+  assert.ok(s.openLink(now(), OLD.five, false));
+  assert.equal(counts(s), '5 dots and 3 lines.');
+  assert.equal(s.link(), OLD.five, 'the same board gives the same link');
+  assert.ok(s.openLink(now(), OLD.rect34, false));
+  assert.equal(counts(s), '12 dots and 7 lines.');
+  assert.ok(s.openLink(now(), OLD.empty, false));
+  assert.equal(counts(s), '0 dots and 0 lines.');
+  // A broken link changes nothing and says so.
+  assert.ok(s.openLink(now(), OLD.five, false));
+  assert.equal(s.openLink(now(), '1.@@@', true), false);
+  assert.equal(counts(s), '5 dots and 3 lines.');
+  assert.equal(view(s).notice.error, true);
+  // Opening a link over a board can be undone.
+  assert.ok(s.openLink(now(), OLD.rect34, true));
+  assert.ok(s.command(now(), 'undo', ''));
+  assert.equal(counts(s), '5 dots and 3 lines.');
 });
 
-test('positions: nimbers of drawn boards match the engine presets', () => {
-  // A 3×4 rectangle rebuilt from the engine's preset has the same nimber.
-  const board = rect(3, 4);
-  assert.equal(board.dots.length, 12);
-  assert.equal(board.lines.length, 7);
-  assert.equal(nim.nimber(engineBoard(board)), nim.nimber(nim.Board.rect(3, 4)));
-  // Three loose dots are three heaps of one: ∗1 ⊕ ∗1 ⊕ ∗1 = ∗1.
-  assert.equal(nim.nimber(engineBoard(drawn(3, []))), 1);
-  // Kayles of 5 with the middle taken: two equal pieces, nimber 0.
-  const kayles = M.fromEngineData(boardData(nim.Board.kayles(5)));
-  const taken = new Set([2]);
-  const parts = nim.parts(engineBoard(kayles, taken));
-  assert.equal(parts.length, 2);
-  assert.equal(parts[0].nimber ^ parts[1].nimber, 0);
+test('a board drawn with the touch tools', () => {
+  const s = studio();
+  s.command(now(), 'clear', '');
+  // Dot: a tap on empty space adds a dot.
+  const spots = [[200, 300], [320, 300], [440, 300], [320, 180], [560, 460], [620, 360]];
+  for (const [x, y] of spots) tap(s, x, y);
+  assert.equal(counts(s), '6 dots and 0 lines.');
+  // Line: a swipe from a dot across others draws a line through them,
+  // also when they are not in a row.
+  s.command(now(), 'tool', 'line');
+  swipe(s, [spots[0], spots[1], spots[2]]);
+  swipe(s, [spots[3], spots[1]]);
+  swipe(s, [spots[2], spots[4], spots[5]]);
+  assert.equal(counts(s), '6 dots and 3 lines.');
+  assert.ok(view(s).board.lines.some((line) => line.live?.closed), 'a line not in a row is drawn as a hull');
+  // Move: dragging a dot moves it, dragging empty space moves the view.
+  s.command(now(), 'tool', 'move');
+  const before = live(s).find((d) => Math.hypot(d.x - 560, d.y - 460) < 30);
+  swipe(s, [[before.x, before.y], [before.x - 40, before.y + 40]]);
+  const after = live(s).find((d) => d.id === before.id);
+  assert.ok(Math.hypot(after.x - before.x + 40, after.y - before.y - 40) < 1, 'the dot follows the finger');
+  swipe(s, [[900, 700], [950, 700]]);
+  const panned = live(s).find((d) => d.id === before.id);
+  assert.ok(Math.abs(panned.x - after.x - 50) < 1, 'the view follows the finger');
+  // Erase: a tap deletes the dot under it, a tap on nothing says what to do.
+  s.command(now(), 'tool', 'erase');
+  tap(s, panned.x, panned.y);
+  assert.equal(counts(s), '5 dots and 3 lines.');
+  tap(s, 10, 10);
+  assert.match(view(s).notice.text, /Tap a dot or a line/);
+  // Undo and redo go step by step.
+  s.command(now(), 'undo', '');
+  assert.equal(counts(s), '6 dots and 3 lines.');
+  s.command(now(), 'redo', '');
+  assert.equal(counts(s), '5 dots and 3 lines.');
 });
 
-test('the address encoding round-trips and stays short', () => {
-  for (const board of [M.emptyBoard(), drawn(6, [[0, 1, 2], [2, 3, 5], [1, 4]]), rect(10, 10)]) {
-    const code = encodeBoard(board);
-    assert.match(code, /^1\.[A-Za-z0-9_-]*$/);
-    const back = decodeBoard(code);
-    assert.deepEqual(back.dots.map((d) => [d.x, d.y]), board.dots.map((d) => [d.x, d.y]));
-    const index = new Map(board.dots.map((d, i) => [d.id, i]));
-    assert.deepEqual(back.lines, board.lines.map((l) => l.map((id) => index.get(id))));
-  }
-  // Negative and fractional positions.
-  let board = M.emptyBoard();
-  board = M.addDot(board, -3.14, 2.71).board;
-  board = M.addDot(board, 100.05, -0.1).board;
-  const back = decodeBoard(encodeBoard(board));
-  assert.deepEqual(back.dots.map((d) => [d.x, d.y]), [[-3.1, 2.7], [100.1, -0.1]]);
-  assert.ok(encodeBoard(rect(10, 10)).length < 600);
-  assert.throws(() => decodeBoard('9.AAAA'), /format/);
-  assert.throws(() => decodeBoard('1.%%%'), /damaged/);
-  assert.throws(() => decodeBoard('1.Bw'), /damaged/);
+test('a tap that does not fit the pick is ignored while playing', () => {
+  const s = studio();
+  s.loadPreset(now(), 'rect', ['3', '3']);
+  s.command(now(), 'mode', 'play');
+  const dots = live(s);
+  const [a, far] = [dots[0], dots.find((d) => d.x !== dots[0].x && d.y !== dots[0].y)];
+  tap(s, a.x, a.y);
+  tap(s, far.x, far.y);
+  const picked = view(s).board.dots.filter((d) => d.selected).map((d) => d.id);
+  assert.deepEqual(picked, [a.id]);
 });
 
-test('games: turns, the winner, undo and redo', () => {
-  const board = drawn(3, [[0, 1]]);
-  let game = G.newGame();
-  assert.match(G.play(board, game, [0, 2]).error, /one line/);
-  game = G.play(board, game, [0, 1]).game;
-  assert.equal(G.toMove(game), 1);
-  assert.equal(G.winner(board, game), undefined);
-  game = G.play(board, game, [2]).game;
-  assert.equal(G.winner(board, game), 1);
-  assert.match(G.play(board, game, [2]).error, /over/);
-  game = G.undo(game);
-  assert.equal(G.winner(board, game), undefined);
-  game = G.redo(game);
-  assert.equal(G.winner(board, game), 1);
+test('questions and answers flow through JSON in any order', () => {
+  const s = studio();
+  s.command(now(), 'live', '');
+  const open = JSON.parse(s.queries());
+  assert.ok(open.length > 0);
+  assert.equal(view(s).analysis.blocks[0].kind, 'text');
+  // Answers out of order, then a stale one after the board changed.
+  for (const { id, query } of [...open].reverse()) s.answer(now(), id, nim.solveQuery(JSON.stringify(query)));
+  answerAll(s);
+  assert.match(JSON.stringify(view(s).analysis.blocks), /"nimber":4/, 'the 3 × 4 rectangle has nimber ∗4');
+  const stale = JSON.parse(s.queries());
+  assert.equal(stale.length, 0, 'nothing is asked twice');
+  s.loadPreset(now(), 'rect', ['2', '3']);
+  const fresh = JSON.parse(s.queries());
+  assert.ok(fresh.length > 0);
+  assert.equal(s.answer(now(), open[0].id, nim.solveQuery(JSON.stringify(open[0].query))), false, 'a stale answer is refused');
+  // An answer that never comes leaves the question open.
+  assert.deepEqual(JSON.parse(s.queries()).map((q) => q.id), fresh.map((q) => q.id));
+  // Stop leaves what is wanted unasked until resumed.
+  s.command(now(), 'stop', '');
+  assert.equal(JSON.parse(s.queries()).length, 0);
+  assert.ok(view(s).analysis.blocks.some((b) => b.kind === 'stopped'));
+  s.command(now(), 'resume', '');
+  assert.deepEqual(JSON.parse(s.queries()).map((q) => q.id), fresh.map((q) => q.id));
+  // A failure is said, and the question is not asked again.
+  s.failed(now(), fresh[0].id, 'out of memory');
+  assert.ok(!JSON.parse(s.queries()).some((q) => q.id === fresh[0].id));
+  assert.match(JSON.stringify(view(s).analysis.blocks), /out of memory/);
 });
 
-test('session: the game resumes only on an unchanged board', () => {
-  const s = new Session(drawn(4, [[0, 1, 2, 3]]));
-  s.setMode('play');
-  s.selection.dots = [0, 1];
-  assert.ok(s.take());
-  s.setMode('draw');
-  // Moving dots keeps the game.
-  s.beginMove();
-  s.moveDots(new Map([[0, [5, 5]]]));
-  s.endMove();
-  s.setMode('play');
-  assert.equal(s.game.history.length, 1);
-  // Adding a dot starts afresh.
-  s.setMode('draw');
-  s.addDot(9, 9);
-  s.setMode('play');
-  assert.equal(s.game.history.length, 0);
-});
-
-test('session: against the bot, undo returns to your own turn', () => {
-  const s = new Session(drawn(6, [[0, 1, 2, 3, 4, 5]]));
-  s.opponent = 'bot';
-  s.botSide = 1;
-  s.setMode('play');
-  s.selection.dots = [0];
-  s.take();
-  assert.ok(s.isBotTurn());
-  assert.ok(!s.canSelect());
-  assert.ok(s.playBot([1, 2]));
-  assert.equal(s.toMove(), 0);
-  s.undo();
-  assert.equal(s.game.history.length, 0, 'undo skips the bot move and the reader’s');
-  s.redo();
-  assert.equal(s.game.history.length, 2);
-  // The bot moving first: undo stops on the reader's turn, after the bot's first move.
-  s.botSide = 0;
-  s.newGame();
-  assert.ok(s.isBotTurn());
-  s.playBot([0]);
-  s.selection.dots = [1];
-  s.take();
-  s.playBot([2]);
-  s.undo();
-  assert.equal(s.game.history.length, 1);
-  assert.ok(!s.isBotTurn());
-});
-
-test('session: picking follows the article, illegal takes are refused', () => {
-  const s = new Session(drawn(5, [[0, 1, 2], [2, 3]]));
-  s.setMode('play');
-  s.clickDot(0);
-  s.clickDot(1);
-  assert.deepEqual(s.selection.dots, [0, 1]);
-  assert.deepEqual([...s.additions()], [2]);
-  // A dot that does not fit starts a new pick.
-  s.clickDot(3);
-  assert.deepEqual(s.selection.dots, [3]);
-  s.selectLineDots(0);
-  assert.deepEqual(s.selection.dots, [0, 1, 2]);
-  s.selection.dots = [0, 3];
-  assert.equal(s.take(), false);
-  assert.ok(s.notice.error);
-  assert.deepEqual(s.notice.flash, [0, 3]);
-  // The loose dot 4 alone is a move.
-  s.selection.dots = [4];
-  assert.ok(s.take());
-});
-
-test('session: drawing commands and undo', () => {
-  const s = new Session();
-  const a = s.addDot(0, 0);
-  const b = s.addDot(1, 0);
-  const c = s.addDot(2, 1);
-  assert.ok(s.makeLine([a, b, c]));
-  assert.equal(s.selection.line, 0);
-  s.deleteSelection();
-  assert.equal(s.board.lines.length, 0);
-  s.undo();
-  assert.equal(s.board.lines.length, 1);
-  s.redo();
-  assert.equal(s.board.lines.length, 0);
-  s.undo();
-  s.deleteDot(b);
-  assert.deepEqual(s.board.lines, [[a, c]]);
-  s.undo();
-  s.undo();
-  assert.equal(s.board.lines.length, 0);
-  assert.equal(s.dotCount, 3);
-  // A drag that moves nothing leaves no undo step.
-  const steps = s.undoStack.length;
-  s.beginMove();
-  s.endMove();
-  assert.equal(s.undoStack.length, steps);
-});
-
-test('reveal and hint hide themselves when the position changes', () => {
-  const s = new Session(drawn(3, [[0, 1, 2]]));
-  s.setMode('play');
-  s.toggleReveal();
-  assert.ok(s.showsNimber());
-  s.toggleHint();
-  assert.ok(s.isHinting());
-  s.selection.dots = [0];
-  s.take();
-  assert.ok(!s.showsNimber());
-  assert.ok(!s.isHinting());
-});
-
-test('winning moves, hints and the bot agree with the analysis', () => {
-  for (const make of [() => nim.Board.rect(3, 4), () => nim.Board.triangle(4), () => nim.Board.heaps([1, 2, 4]), () => nim.Board.rect(3, 3)]) {
-    const board = M.fromEngineData(boardData(make()));
-    const engine = engineBoard(board);
-    const analysis = nim.analyse(engine);
-    const zeros = analysis.moves.filter((m) => m.nimber === 0).map((m) => Array.from(m.take).join(','));
-    const winning = nim.winningMoves(engine).map((m) => Array.from(m.take).join(','));
-    assert.deepEqual([...winning].sort(), [...zeros].sort());
-    for (const take of nim.winningMoves(engine)) {
-      // Aligned with any preference, a winning move stays winning.
-      const aligned = Array.from(nim.alignMove(engine, take.take, [0]));
-      assert.ok(nim.isLosing(engine.play(aligned)));
+test('a game against the bot, the bot moving first', () => {
+  const s = studio();
+  s.command(now(), 'opponent', 'bot');
+  s.command(now(), 'bot-first', 'yes');
+  s.command(now(), 'mode', 'play');
+  let turns = 0;
+  for (; turns < 40; turns++) {
+    answerAll(s);
+    clock += 1; // past the bot's pause
+    s.tick(now());
+    const shown = view(s);
+    if (shown.status.tone) break;
+    if (!shown.play.canTake && live(s).length && /Your move/.test(shown.play.turn)) {
+      const d = live(s)[0];
+      tap(s, d.x, d.y, 0, false);
+      assert.ok(s.command(now(), 'take', ''));
     }
   }
-  // bestHint keeps the whole selection when it can.
-  assert.deepEqual(bestHint([[1, 2], [3, 4]], [3]), { dots: [3, 4], extends: true });
-  assert.deepEqual(bestHint([[1, 2], [3, 4]], [3, 9]), { dots: [3, 4], extends: false });
-  assert.equal(bestHint([], [1]), undefined);
+  const shown = view(s);
+  // A 3 × 4 rectangle has nimber ∗4, so the bot, moving first, wins.
+  assert.equal(shown.status.tone, 'lose');
+  assert.match(shown.status.text.join(''), /bot took the last dot and wins/);
 });
 
-test('a two-player game on a drawn board plays to the end', () => {
-  const s = new Session(rect(3, 3));
-  s.setMode('play');
-  let moves = 0;
-  while (s.winner() === undefined) {
-    const pos = s.position();
-    const take = M.toIds(pos, nim.botMove(nim.Board.fromLines(pos.lines)));
-    s.selection.dots = take;
-    assert.ok(s.take(), `move ${take}`);
-    moves += 1;
-  }
-  // 3×3 has nimber 0: with best play the second player wins.
-  assert.equal(s.winner(), 1);
-  assert.match(s.statusText(), /Player 2 took the last dot/);
-  assert.ok(moves >= 2);
+test('files and settings come back as they were', () => {
+  const s = studio();
+  s.openLink(now(), OLD.five, false);
+  s.command(now(), 'opponent', 'bot');
+  s.command(now(), 'tool', 'erase');
+  const file = s.file();
+  const settings = s.settings();
+  const t = studio();
+  t.restore(settings);
+  assert.ok(t.openFile(now(), 'five.json', file));
+  assert.equal(counts(t), '5 dots and 3 lines.');
+  assert.equal(t.link(), OLD.five);
+  assert.equal(view(t).tool, 'erase');
+  assert.equal(view(t).play.opponent, 'bot');
+  assert.equal(t.openFile(now(), 'broken.json', '{"nodes": 3}'), false);
+  assert.equal(view(t).notice.error, true);
 });
 
-test('line shapes: a row is a stroke, a spread is a closed loop', () => {
-  assert.equal(lineShape([[0, 0], [2, 0.1], [1, 0]]).kind, 'path');
-  const hull = lineShape([[0, 0], [2, 0], [1, 2], [1, 0.5]]);
-  assert.equal(hull.kind, 'hull');
-  assert.equal(hull.points.length, 3);
-  assert.equal(shapeDistance(hull, [1, 0.5]), 0);
-  assert.ok(shapeDistance(hull, [5, 5]) > 3);
+test('the dots in play for the background', () => {
+  const s = studio();
+  const flat = Array.from(s.dotsInPlay());
+  assert.equal(flat.length, 12 * 3);
+  const dots = live(s);
+  assert.deepEqual(flat.slice(0, 3).map(Math.round), [Math.round(dots[0].x), Math.round(dots[0].y), dots[0].id]);
 });

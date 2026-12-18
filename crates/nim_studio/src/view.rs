@@ -1,27 +1,27 @@
-//! The part of the plane shown on the canvas: panning, zooming and framing.
+//! The part of the plane shown on the board: panning, zooming and framing.
 //!
-//! [`View`] maps between world coordinates (y up) and logical screen pixels
-//! (y down, as egui uses). The board is painted by egui through it, and the
-//! Bevy camera that draws the animated background follows it.
+//! [`View`] maps between world coordinates (y up) and screen pixels (y down,
+//! relative to the top left corner of the board on the page).
 
-use bevy::prelude::*;
-use bevy::window::PrimaryWindow;
-
+use crate::geom::{Rect, Vec2};
 use crate::studio::NODE_RADIUS;
 
 const MIN_SCALE: f32 = 0.02;
 const MAX_SCALE: f32 = 20.0;
 /// Framing never magnifies beyond this many pixels per world unit.
-const MAX_FIT_ZOOM: f32 = 2.0;
+const MAX_FIT_ZOOM: f32 = 1.25;
 
-#[derive(Resource, Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct View {
     /// The world point at the centre of the canvas.
     pub centre: Vec2,
-    /// World units per logical pixel.
+    /// World units per pixel.
     pub scale: f32,
-    /// The canvas in logical window pixels.
+    /// The canvas in screen pixels.
     pub canvas: Rect,
+    /// Pixels at the top and bottom of the canvas covered by other things
+    /// (a status line, buttons), which framing keeps the board out of.
+    pub insets: (f32, f32),
 }
 
 impl Default for View {
@@ -30,6 +30,7 @@ impl Default for View {
             centre: Vec2::ZERO,
             scale: 1.0,
             canvas: Rect::new(0.0, 0.0, 0.0, 0.0),
+            insets: (0.0, 0.0),
         }
     }
 }
@@ -57,40 +58,36 @@ impl View {
         self.centre += anchor - self.to_world(screen);
     }
 
+    /// The part of the canvas left free by the insets.
+    fn frame(&self) -> Rect {
+        let (top, bottom) = self.insets;
+        let mut frame = self.canvas;
+        if frame.size().y - top - bottom >= 100.0 {
+            frame.min.y += top;
+            frame.max.y -= bottom;
+        }
+        frame
+    }
+
     /// Frames the box `bounds` with a margin; returns false while the canvas
     /// has no size yet.
     pub fn fit(&mut self, bounds: Option<(Vec2, Vec2)>) -> bool {
-        let visible = self.canvas.size();
+        let frame = self.frame();
+        let visible = frame.size();
         if visible.min_element() < 50.0 {
             return false;
         }
         let (min, max) = bounds.unwrap_or((Vec2::splat(-150.0), Vec2::splat(150.0)));
-        let size = max - min + Vec2::splat(8.0 * NODE_RADIUS);
+        let size = max - min + Vec2::splat(6.0 * NODE_RADIUS);
         self.scale = (size / visible)
             .max_element()
             .max(1.0 / MAX_FIT_ZOOM)
             .clamp(MIN_SCALE, MAX_SCALE);
+        // The board's middle goes to the middle of the free part.
         self.centre = (min + max) / 2.0;
+        let shift = frame.center() - self.canvas.center();
+        self.centre -= Vec2::new(shift.x, -shift.y) * self.scale;
         true
-    }
-}
-
-/// Points the background camera at the world area behind the window, so the
-/// background lines up with the board painted on the canvas.
-pub fn sync_camera(
-    view: Res<View>,
-    window: Single<&Window, With<PrimaryWindow>>,
-    camera: Single<(&mut Transform, &mut Projection), With<Camera2d>>,
-) {
-    let (mut transform, mut projection) = camera.into_inner();
-    let centre = view.to_world(window.size() / 2.0);
-    if transform.translation.truncate() != centre {
-        transform.translation = centre.extend(transform.translation.z);
-    }
-    if let Projection::Orthographic(ortho) = projection.as_mut()
-        && ortho.scale != view.scale
-    {
-        ortho.scale = view.scale;
     }
 }
 
@@ -103,6 +100,7 @@ mod tests {
             centre: Vec2::new(10.0, 20.0),
             scale: 2.0,
             canvas: Rect::new(300.0, 0.0, 1300.0, 800.0),
+            insets: (0.0, 0.0),
         }
     }
 
@@ -152,5 +150,19 @@ mod tests {
         // Before the canvas is laid out, fitting waits.
         view.canvas = Rect::new(0.0, 0.0, 0.0, 0.0);
         assert!(!view.fit(None));
+    }
+
+    #[test]
+    fn fitting_keeps_the_board_clear_of_the_insets() {
+        let mut view = View {
+            canvas: Rect::new(0.0, 0.0, 400.0, 600.0),
+            insets: (100.0, 50.0),
+            ..View::default()
+        };
+        let bounds = (Vec2::new(-200.0, -300.0), Vec2::new(200.0, 300.0));
+        assert!(view.fit(Some(bounds)));
+        let (top, bottom) = (view.to_screen(bounds.1), view.to_screen(bounds.0));
+        assert!(top.y >= 100.0 && bottom.y <= 550.0, "{top:?} {bottom:?}");
+        assert!((top.y - 100.0 - (550.0 - bottom.y)).abs() < 1e-3);
     }
 }

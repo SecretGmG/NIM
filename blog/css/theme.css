@@ -31,6 +31,14 @@
   --link: var(--blue);
   --nimber: var(--cyan);
 
+  /* Newton basins behind the play board (js/play/background.js), one tint
+     per root in turn. Dark, so that the brightest band stays well below the
+     board's colours. */
+  --basin-plum: #3c163e;
+  --basin-navy: #162a5c;
+  --basin-pine: #103c3a;
+  --basin-umber: #402a14;
+
   /* Type */
   --font-body: "Atkinson Hyperlegible", system-ui, -apple-system, "Segoe UI", sans-serif;
   --font-display: "Silkscreen", ui-monospace, "Cascadia Mono", Menlo, monospace;

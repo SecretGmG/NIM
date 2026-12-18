@@ -11,30 +11,32 @@ mazes and arbitrary drawings are all taking games.
 | --- | --- |
 | [`crates/impartial`](crates/impartial) | Generic parallel Sprague–Grundy evaluator for *any* impartial game: implement `Component` (options, optional known nimbers and zero certificates) and get memoised, multi-threaded, cancellable nimber computation. Kayles is the bundled example. |
 | [`crates/taking_game`](crates/taking_game) | Taking games on hypergraphs (up to 128 nodes): labelled `Position`s, `Part`s in normal form (canonical in general, bit matrices for rectangles and mazes), twin-class move reduction, mirror-symmetry certificates, move analysis for bots and hints, and a `Builder` for grids, cuboids, triangles, Kayles, complete graphs and sums. |
-| [`crates/nim_studio`](crates/nim_studio) | Bevy desktop app: draw games, play them against a person or the bot, and analyse positions interactively. |
+| [`crates/nim_studio`](crates/nim_studio) | NIM Studio's logic without any user interface: draw games, play them against a person or the bot, and analyse positions. The browser page `blog/play.html` runs it through `nim_web`. |
 | [`crates/nim_light`](crates/nim_light) | Terminal maze version: walls split corridors, with an editor, CPU opponent and persistent solver cache. |
-| [`crates/nim_web`](crates/nim_web) | WebAssembly bindings of the engine for the [web pages](blog): an article that explains the game and the solver with interactive figures, and a playground to draw, play and analyse boards in the browser. |
+| [`crates/nim_web`](crates/nim_web) | WebAssembly bindings of the engine for the [web pages](blog): an article that explains the game and the solver with interactive figures, and NIM Studio, to draw, play and analyse boards in the browser. |
 | [`research/nim21-square`](research/nim21-square) | Nim21 research, including [Lean proofs](research/nim21-square/lean), Rust verification tools and resumable searches. |
 
 ```sh
-cargo run -p nim_studio --release                        # the drawing app
 cargo run -p nim_light --release                         # the terminal maze game
 cargo run -p taking_game --release --example solve -- rect 5 6
 cargo test --workspace
 cargo bench -p taking_game
-sh blog/build.sh && (cd blog && npm run dev)             # the web pages on http://localhost:8000
+sh blog/build.sh && (cd blog && npm run dev)             # the web pages and NIM Studio (play.html) on http://localhost:8000
 ```
-
-The studio needs Rust 1.97.1 or newer (Bevy 0.20).
 
 ## On the web
 
-<https://secretgmg.github.io/NIM/> has the article "The last one wins" and a
-playground (`play.html`) with the same modes as the studio: draw a board,
-play it against a person or the bot, and analyse it. Both run this
+<https://secretgmg.github.io/NIM/> has the article "The last one wins" and
+NIM Studio (`play.html`): draw a board, play it against a person or the
+bot, and analyse it. Both run this
 repository's engine as WebAssembly. Every push to `main` rebuilds and
 publishes them (`.github/workflows/pages.yml`); [`blog/README.md`](blog/README.md)
 describes the one-time setup for building them locally.
+
+Every push and pull request is also checked (`.github/workflows/ci.yml`):
+formatting, Clippy without warnings for the native and the WebAssembly
+build, and the tests of the whole workspace. The pages workflow builds the
+site and runs its tests on pull requests too, without publishing.
 
 ## Choosing a solver interface
 

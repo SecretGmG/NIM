@@ -1,29 +1,39 @@
-//! Pointer gestures on the canvas, as a small state machine.
+//! Pointer gestures on the board, as a small state machine.
+//!
+//! With the mouse, or a finger and the Dot tool:
 //!
 //! | Gesture | Edit | Play |
 //! | --- | --- | --- |
-//! | Click a node | select / deselect it | select it (or start afresh) |
-//! | Click a line | select it | select its remaining nodes |
-//! | Click empty space | add a node, or clear the selection | clear the selection |
-//! | Shift-click empty space | add a node and select it | |
-//! | Drag a node | move it, or the selection it is in | select the nodes crossed |
-//! | Drag elsewhere | select the nodes in a box | select the nodes crossed |
-//! | Shift-drag from a node | draw a line through the nodes crossed | add the nodes crossed |
-//! | Right-click | delete the node or line | clear the selection |
+//! | Click a dot | select / deselect it | select it if it fits the move |
+//! | Click a line | select it | select its remaining dots |
+//! | Click empty space | add a dot, or clear the selection | clear the selection |
+//! | Shift-click empty space | add a dot and select it | |
+//! | Drag a dot | move it, or the selection it is in | select the dots crossed |
+//! | Drag elsewhere | select the dots in a box | select the dots crossed |
+//! | Shift-drag from a dot | draw a line through the dots crossed | add the dots crossed |
+//! | Right-click | delete the dot or line | clear the selection |
 //! | Right or middle drag | pan | pan |
 //!
-//! A press only starts a gesture when the canvas is hovered, so clicks on
-//! the panel, menus or windows never reach the board. Once started, a
-//! gesture follows the pointer until its button is released.
+//! The other [`Tool`]s change what the primary button does in the editor,
+//! for screens without Shift or a right button: Line draws a line from a
+//! dot (like Shift), Move drags dots and pans elsewhere, Erase deletes what
+//! is tapped (like a right click) and pans on a drag.
+//!
+//! A press only starts a gesture when the pointer is over the board. Once
+//! started, a gesture follows the pointer until its button is released.
 
-use bevy::math::Vec2;
-
+use crate::geom::Vec2;
 use crate::model::{NodeId, segment_distance};
-use crate::studio::{Hit, Mode, NODE_RADIUS, Studio};
+use crate::studio::{Hit, Mode, NODE_RADIUS, Studio, Tool};
 use crate::view::View;
 
 /// Screen pixels the pointer must move before a press becomes a drag.
 pub const DRAG_THRESHOLD: f32 = 4.0;
+/// The same for a finger, which wobbles more.
+pub const TOUCH_DRAG_THRESHOLD: f32 = 8.0;
+/// How far a dot reaches for the mouse and for a finger, in screen pixels.
+pub const MOUSE_REACH: f32 = 8.0;
+pub const TOUCH_REACH: f32 = 22.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Button {
@@ -41,6 +51,14 @@ pub struct Pointer {
     pub pressed: Vec<Button>,
     pub down: Vec<Button>,
     pub shift: bool,
+    /// Whether the pointer is a finger or a pen rather than a mouse.
+    pub touch: bool,
+}
+
+impl Pointer {
+    fn reach(&self) -> f32 {
+        if self.touch { TOUCH_REACH } else { MOUSE_REACH }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -53,6 +71,7 @@ pub enum Gesture {
         origin: Vec2,
         hit: Hit,
         shift: bool,
+        touch: bool,
     },
     /// Moving nodes from their original positions.
     Move {
@@ -63,10 +82,12 @@ pub enum Gesture {
     Stroke {
         nodes: Vec<NodeId>,
         cursor: Vec2,
+        reach: f32,
     },
     /// Selecting the nodes crossed, in play.
     Sweep {
         cursor: Vec2,
+        reach: f32,
     },
     /// Selecting the nodes in a box.
     Marquee {
@@ -102,7 +123,7 @@ impl Gesture {
                 if pointer.hovered
                     && let Some(&button) = pointer.pressed.first()
                 {
-                    *self = Self::press(button, pos, pointer.shift, studio, view);
+                    *self = Self::press(button, pos, pointer, studio, view);
                 }
                 None
             }
@@ -111,10 +132,16 @@ impl Gesture {
                 origin,
                 hit,
                 shift,
+                touch,
             } => {
                 let (button, origin, hit, shift) = (*button, *origin, *hit, *shift);
-                if pos.distance(origin) > DRAG_THRESHOLD {
-                    *self = Self::drag(button, origin, hit, shift, studio, view);
+                let threshold = if *touch {
+                    TOUCH_DRAG_THRESHOLD
+                } else {
+                    DRAG_THRESHOLD
+                };
+                if pos.distance(origin) > threshold {
+                    *self = Self::drag(button, origin, hit, shift, pointer.reach(), studio, view);
                     self.update(pointer, studio, view);
                 } else if released(&button) {
                     *self = Gesture::Idle;
@@ -129,8 +156,12 @@ impl Gesture {
                 studio.move_nodes(origins.iter().map(|&(id, origin)| (id, origin + offset)));
                 Some(Button::Primary)
             }
-            Gesture::Stroke { nodes, cursor } => {
-                for id in crossed(studio, *cursor, world, view.scale) {
+            Gesture::Stroke {
+                nodes,
+                cursor,
+                reach,
+            } => {
+                for id in crossed(studio, *cursor, world, view.scale, *reach) {
                     if !nodes.contains(&id) {
                         nodes.push(id);
                     }
@@ -150,8 +181,8 @@ impl Gesture {
                 }
                 None
             }
-            Gesture::Sweep { cursor } => {
-                for id in crossed(studio, *cursor, world, view.scale) {
+            Gesture::Sweep { cursor, reach } => {
+                for id in crossed(studio, *cursor, world, view.scale, *reach) {
                     studio.sweep_node(id);
                 }
                 *cursor = world;
@@ -187,15 +218,18 @@ impl Gesture {
         }
     }
 
-    fn press(button: Button, pos: Vec2, shift: bool, studio: &Studio, view: &View) -> Self {
+    fn press(button: Button, pos: Vec2, pointer: &Pointer, studio: &Studio, view: &View) -> Self {
         let world = view.to_world(pos);
-        let hit = studio.hit(world, view.scale);
+        let hit = studio.hit_within(world, view.scale, pointer.reach());
+        let shift = pointer.shift;
+        let line = shift || studio.tool == Tool::Line;
         match (button, hit) {
             // Shift-drag from a node draws a line, previewed from the start.
-            (Button::Primary, Hit::Node(id)) if shift && studio.mode() == Mode::Edit => {
+            (Button::Primary, Hit::Node(id)) if line && studio.mode() == Mode::Edit => {
                 Gesture::Stroke {
                     nodes: vec![id],
                     cursor: world,
+                    reach: pointer.reach(),
                 }
             }
             _ => Gesture::Press {
@@ -203,6 +237,7 @@ impl Gesture {
                 origin: pos,
                 hit,
                 shift,
+                touch: pointer.touch,
             },
         }
     }
@@ -212,12 +247,18 @@ impl Gesture {
         origin: Vec2,
         hit: Hit,
         shift: bool,
+        reach: f32,
         studio: &mut Studio,
         view: &View,
     ) -> Self {
         let start = view.to_world(origin);
+        let tool = studio.tool;
         match (button, studio.mode(), hit) {
             (Button::Secondary | Button::Middle, _, _) => Gesture::Pan {
+                button,
+                last: origin,
+            },
+            (Button::Primary, Mode::Edit, _) if tool == Tool::Erase => Gesture::Pan {
                 button,
                 last: origin,
             },
@@ -238,15 +279,22 @@ impl Gesture {
                     origins,
                 }
             }
-            (Button::Primary, Mode::Edit, _) => Gesture::Marquee {
-                anchor: start,
-                cursor: start,
-                base: if shift {
-                    studio.selection().nodes.clone()
-                } else {
-                    Vec::new()
-                },
+            (Button::Primary, Mode::Edit, _) if tool == Tool::Move => Gesture::Pan {
+                button,
+                last: origin,
             },
+            (Button::Primary, Mode::Edit, _) => {
+                // Without Shift the box replaces the whole selection, a
+                // picked line included.
+                if !shift {
+                    studio.clear_selection();
+                }
+                Gesture::Marquee {
+                    anchor: start,
+                    cursor: start,
+                    base: studio.selection().nodes.clone(),
+                }
+            }
             (Button::Primary, Mode::Play, _) if studio.can_select() => {
                 if !shift {
                     studio.clear_selection();
@@ -254,7 +302,10 @@ impl Gesture {
                 if let Hit::Node(id) = hit {
                     studio.sweep_node(id);
                 }
-                Gesture::Sweep { cursor: start }
+                Gesture::Sweep {
+                    cursor: start,
+                    reach,
+                }
             }
             (Button::Primary, Mode::Play, _) => Gesture::Inert { button },
         }
@@ -285,7 +336,7 @@ impl Gesture {
     /// The line being drawn and the cursor, for a preview.
     pub fn stroke(&self) -> Option<(&[NodeId], Vec2)> {
         match self {
-            Gesture::Stroke { nodes, cursor } => Some((nodes, *cursor)),
+            Gesture::Stroke { nodes, cursor, .. } => Some((nodes, *cursor)),
             _ => None,
         }
     }
@@ -308,11 +359,23 @@ impl Gesture {
 }
 
 fn click(button: Button, hit: Hit, shift: bool, world: Vec2, studio: &mut Studio) {
+    // The Erase tool turns taps into right clicks.
+    let button = match (button, studio.mode(), studio.tool) {
+        (Button::Primary, Mode::Edit, Tool::Erase) => {
+            if hit == Hit::Empty {
+                studio.info("Tap a dot or a line to delete it.");
+                return;
+            }
+            Button::Secondary
+        }
+        _ => button,
+    };
     match (button, studio.mode(), hit) {
         (Button::Primary, Mode::Edit, Hit::Node(id)) => studio.toggle_node(id),
         (Button::Primary, Mode::Edit, Hit::Line(line)) => studio.toggle_line(line),
         (Button::Primary, Mode::Edit, Hit::Empty) => {
-            if shift || studio.selection().is_empty() {
+            let adds = studio.tool == Tool::Dot;
+            if adds && (shift || studio.selection().is_empty()) {
                 studio.add_node(world, shift);
             } else {
                 studio.clear_selection();
@@ -329,8 +392,8 @@ fn click(button: Button, hit: Hit, shift: bool, world: Vec2, studio: &mut Studio
 
 /// The live nodes near the segment from `from` to `to`, nearest to `from`
 /// first. Sampling whole segments means fast strokes cannot skip nodes.
-fn crossed(studio: &Studio, from: Vec2, to: Vec2, scale: f32) -> Vec<NodeId> {
-    let radius = NODE_RADIUS.max(8.0 * scale);
+fn crossed(studio: &Studio, from: Vec2, to: Vec2, scale: f32, reach: f32) -> Vec<NodeId> {
+    let radius = NODE_RADIUS.max(reach * scale);
     let mut nodes: Vec<_> = studio
         .board()
         .nodes()
@@ -348,9 +411,9 @@ fn crossed(studio: &Studio, from: Vec2, to: Vec2, scale: f32) -> Vec<NodeId> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::geom::Rect;
     use crate::model::Board;
     use crate::studio::Opponent;
-    use bevy::math::Rect;
 
     /// A board of nodes 80 apart along y = 0, shown at scale 1 with the
     /// world origin at screen (500, 500).
@@ -359,6 +422,7 @@ mod tests {
         view: View,
         gesture: Gesture,
         ids: Vec<NodeId>,
+        touch: bool,
     }
 
     impl Rig {
@@ -371,12 +435,14 @@ mod tests {
                 centre: Vec2::ZERO,
                 scale: 1.0,
                 canvas: Rect::new(0.0, 0.0, 1000.0, 1000.0),
+                insets: (0.0, 0.0),
             };
             Self {
                 studio: Studio::new(board),
                 view,
                 gesture: Gesture::Idle,
                 ids,
+                touch: false,
             }
         }
 
@@ -396,6 +462,7 @@ mod tests {
                 pressed: pressed.to_vec(),
                 down: down.to_vec(),
                 shift,
+                touch: self.touch,
             };
             self.gesture
                 .update(&pointer, &mut self.studio, &mut self.view);
@@ -460,6 +527,24 @@ mod tests {
         rig.click(Button::Primary, Vec2::new(140.0, -300.0), true);
         assert_eq!(rig.studio.selection().nodes.len(), 2);
         assert!(rig.studio.make_line_from_selection());
+    }
+
+    #[test]
+    fn a_box_replaces_the_selection_a_picked_line_included() {
+        let mut rig = Rig::new(4);
+        rig.drag(Button::Primary, &[rig.node(0), rig.node(1)], true);
+        assert_eq!(rig.studio.selection().line, Some(0));
+        // A box around the last two nodes, from empty space.
+        let corner = Vec2::new(rig.node(2).x - 30.0, -60.0);
+        rig.drag(
+            Button::Primary,
+            &[corner, rig.node(3) + Vec2::new(30.0, 60.0)],
+            false,
+        );
+        assert_eq!(rig.studio.selection().line, None);
+        assert_eq!(rig.studio.selection().nodes, &rig.ids[2..]);
+        rig.studio.delete_selection();
+        assert_eq!(rig.studio.board().lines().len(), 1, "the line stays");
     }
 
     #[test]
@@ -554,6 +639,7 @@ mod tests {
             pressed: vec![Button::Primary],
             down: vec![Button::Primary],
             shift: false,
+            touch: false,
         };
         rig.gesture.update(&pointer, &mut rig.studio, &mut rig.view);
         assert!(rig.gesture.is_idle());
@@ -583,6 +669,59 @@ mod tests {
         assert_eq!(rig.studio.selection().nodes, &rig.ids[..3]);
         rig.click(Button::Primary, Vec2::new(40.0, 300.0), false);
         assert!(rig.studio.selection().is_empty());
+        assert_eq!(rig.studio.board().nodes().len(), 4);
+    }
+
+    #[test]
+    fn touch_tools_stand_in_for_shift_and_the_right_button() {
+        let mut rig = Rig::new(4);
+        rig.touch = true;
+        // Line: a drag from a dot draws a line; taps on empty space add nothing.
+        rig.studio.tool = Tool::Line;
+        rig.drag(Button::Primary, &[rig.node(0), rig.node(2)], false);
+        assert_eq!(rig.studio.board().lines()[0].nodes(), &rig.ids[..3]);
+        rig.click(Button::Primary, Vec2::new(40.0, 300.0), false);
+        rig.click(Button::Primary, Vec2::new(40.0, 300.0), false);
+        assert_eq!(rig.studio.board().nodes().len(), 4);
+        // A finger reaches further than the mouse: a tap 20 px off still hits.
+        rig.click(Button::Primary, rig.node(3) + Vec2::new(0.0, 20.0), false);
+        assert_eq!(rig.studio.selection().nodes, [rig.ids[3]]);
+
+        // Move: dots move, empty space pans instead of picking.
+        rig.studio.tool = Tool::Move;
+        rig.studio.clear_selection();
+        let a = rig.node(0);
+        rig.drag(Button::Primary, &[a, a + Vec2::new(0.0, 60.0)], false);
+        assert_eq!(rig.node(0), a + Vec2::new(0.0, 60.0));
+        let centre = rig.view.centre;
+        rig.drag(
+            Button::Primary,
+            &[Vec2::new(40.0, 300.0), Vec2::new(90.0, 300.0)],
+            false,
+        );
+        assert_eq!(rig.view.centre, centre - Vec2::new(50.0, 0.0));
+        assert!(rig.studio.selection().is_empty());
+
+        // Erase: taps delete; a tap on empty space explains itself.
+        rig.studio.tool = Tool::Erase;
+        rig.click(Button::Primary, Vec2::new(120.0, 0.0), false);
+        assert!(rig.studio.board().lines().is_empty());
+        rig.click(Button::Primary, rig.node(3), false);
+        assert_eq!(rig.studio.board().nodes().len(), 3);
+        rig.click(Button::Primary, Vec2::new(500.0, -400.0), false);
+        assert_eq!(rig.studio.board().nodes().len(), 3);
+        assert!(!rig.studio.notice().unwrap().error);
+
+        // Dot: the studio's own mouse, so a tap on empty space adds a dot,
+        // and the tools change nothing in play.
+        rig.studio.tool = Tool::Dot;
+        rig.click(Button::Primary, Vec2::new(500.0, -400.0), false);
+        assert_eq!(rig.studio.board().nodes().len(), 4);
+        rig.studio.tool = Tool::Erase;
+        rig.studio.opponent = Opponent::Human;
+        rig.studio.set_mode(Mode::Play);
+        rig.click(Button::Primary, rig.node(1), false);
+        assert_eq!(rig.studio.selection().nodes, [rig.ids[1]]);
         assert_eq!(rig.studio.board().nodes().len(), 4);
     }
 }

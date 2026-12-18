@@ -1,34 +1,38 @@
 //! The whole state of the app as plain data, and every command on it.
 //!
 //! [`Studio`] owns the board, its edit history, the game being played, the
-//! selection and the analysis settings. The UI, the pointer gestures and the
-//! keyboard all act through its methods; it knows nothing about rendering or
-//! input devices, so its behaviour is tested directly.
+//! selection and the analysis settings. The pointer gestures, the keyboard
+//! and the panel all act through its methods; it knows nothing about
+//! rendering or input devices, so its behaviour is tested directly.
+//!
+//! It never reads a clock: [`Studio::set_clock`] tells it the time, which
+//! the bot's pause before moving and fading notices are measured against.
 
 use std::collections::HashSet;
-use std::path::Path;
 
-use bevy::math::Vec2;
-use bevy::prelude::Resource;
 use taking_game::{Nodes, Position};
 
+use crate::geom::Vec2;
 use crate::model::{
     Board, BoardFile, Game, Indexed, MoveError, NodeId, Player, TooManyNodes, align_move,
     twin_classes,
 };
 use crate::presets::Preset;
-use crate::solver::{Query, Solver};
+use crate::query::{Answers, Query};
 
-/// The radius of a node, in world units.
-pub const NODE_RADIUS: f32 = 14.0;
+/// The radius of a dot, in world units (neighbouring dots of a preset are
+/// [`SPACING`](crate::presets::SPACING) = 80 apart).
+pub const NODE_RADIUS: f32 = 18.0;
 /// The width of a line's stroke, in world units.
-pub const LINE_WIDTH: f32 = 4.0;
+pub const LINE_WIDTH: f32 = 12.0;
 /// Seconds the bot waits before moving, so its moves can be followed.
 pub const BOT_DELAY: f64 = 0.5;
-const NOTICE_SECONDS: f64 = 3.5;
-const FLASH_SECONDS: f64 = 0.8;
+/// Seconds a notice stays on screen.
+pub const NOTICE_SECONDS: f64 = 4.0;
+/// Seconds the dots of a refused command flash.
+pub const FLASH_SECONDS: f64 = 0.8;
 const HISTORY_LIMIT: usize = 200;
-const TOO_BIG: &str = "This board is too big for the solver";
+const TOO_BIG: &str = "This board has too many dots for the solver.";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Mode {
@@ -41,6 +45,54 @@ pub enum Mode {
 pub enum Opponent {
     Human,
     Bot,
+}
+
+/// What a press with the primary button (or a finger) does in the editor.
+/// The mouse also has Shift and the right button; a phone has only these.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Tool {
+    /// Tap empty space for a dot; drag a dot to move it, empty space to
+    /// pick dots in a box. What a mouse does.
+    #[default]
+    Dot,
+    /// Drag from a dot across others to draw a line through them.
+    Line,
+    /// Drag dots to move them; drag empty space to move the view.
+    Move,
+    /// Tap a dot or a line to delete it.
+    Erase,
+}
+
+impl Tool {
+    pub const ALL: [Tool; 4] = [Tool::Dot, Tool::Line, Tool::Move, Tool::Erase];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Tool::Dot => "dot",
+            Tool::Line => "line",
+            Tool::Move => "move",
+            Tool::Erase => "erase",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Tool> {
+        Tool::ALL.into_iter().find(|tool| tool.key() == key)
+    }
+
+    pub fn help(self) -> &'static str {
+        match self {
+            Tool::Dot => {
+                "Tap empty space to add a dot, and tap a dot or a line to pick it. Drag a dot to move it, or drag across empty space to pick the dots inside a box."
+            }
+            Tool::Line => {
+                "Drag from a dot across others to draw a line through them, or pick dots and press Make line."
+            }
+            Tool::Move => {
+                "Drag dots to move them; a picked dot takes the other picked dots along. Drag empty space to move the view."
+            }
+            Tool::Erase => "Tap a dot or a line to delete it.",
+        }
+    }
 }
 
 /// Selected nodes in selection order and, in the editor, a selected line.
@@ -89,9 +141,10 @@ pub enum Hint {
     Move { nodes: Vec<NodeId>, extends: bool },
 }
 
-#[derive(Resource)]
 pub struct Studio {
     mode: Mode,
+    /// What the primary button does in the editor.
+    pub tool: Tool,
     board: Board,
     undo: Vec<Board>,
     redo: Vec<Board>,
@@ -131,6 +184,7 @@ impl Studio {
     pub fn new(board: Board) -> Self {
         Self {
             mode: Mode::Edit,
+            tool: Tool::Dot,
             position: board.indexed(|_| true),
             position_key: (board.topology(), None),
             board,
@@ -209,19 +263,40 @@ impl Studio {
     /// pixel. Nodes win over lines; in the editor only a line's outline
     /// counts, so nodes can be added inside two-dimensional lines.
     pub fn hit(&self, world: Vec2, scale: f32) -> Hit {
+        self.hit_within(world, scale, 8.0)
+    }
+
+    /// Like [`Studio::hit`], with dots reaching at least `pixels` screen
+    /// pixels from their centre (more for a finger than for a mouse).
+    pub fn hit_within(&self, world: Vec2, scale: f32, pixels: f32) -> Hit {
         let live = |id| self.is_live(id);
         if let Some(id) = self
             .board
-            .node_at(world, NODE_RADIUS.max(8.0 * scale), live)
+            .node_at(world, NODE_RADIUS.max(pixels * scale), live)
         {
             return Hit::Node(id);
         }
-        let tolerance = LINE_WIDTH / 2.0 + 6.0 * scale;
+        let tolerance = LINE_WIDTH / 2.0 + 0.75 * pixels * scale;
         let interior = self.mode == Mode::Play;
         match self.board.line_at(world, tolerance, live, interior) {
             Some(line) => Hit::Line(line),
             None => Hit::Empty,
         }
+    }
+
+    /// The time as last set.
+    pub fn clock(&self) -> f64 {
+        self.clock
+    }
+
+    /// When the current turn began, for the bot's pause.
+    pub fn turn_started(&self) -> f64 {
+        self.turn_started
+    }
+
+    /// The last notice, even once it has faded, for its timing.
+    pub fn last_notice(&self) -> Option<&Notice> {
+        self.notice.as_ref()
     }
 
     pub fn notice(&self) -> Option<&Notice> {
@@ -394,9 +469,9 @@ impl Studio {
             self.refresh();
         } else {
             self.info(if undo {
-                "Nothing to undo"
+                "There is nothing to undo."
             } else {
-                "Nothing to redo"
+                "There is nothing to redo."
             });
         }
     }
@@ -427,6 +502,11 @@ impl Studio {
 
     pub fn toggle_analysis(&mut self) {
         self.analysis = !self.analysis;
+    }
+
+    /// Whether the reader asked to see the nimber of this position once.
+    pub fn is_revealing(&self) -> bool {
+        self.reveal.is_some()
     }
 
     // ------------------------------------------------------------------
@@ -489,20 +569,27 @@ impl Studio {
                 true
             }
             Err(error) => {
-                self.error(format!("Cannot make a line: {error}"), nodes.to_vec());
+                self.error(
+                    format!("There can be no line here: {error}."),
+                    nodes.to_vec(),
+                );
                 false
             }
         }
     }
 
     pub fn make_line_from_selection(&mut self) -> bool {
+        if self.selection.nodes.len() < 2 {
+            self.info("Pick at least two dots, then make a line through them.");
+            return false;
+        }
         let nodes = self.selection.nodes.clone();
         self.make_line(&nodes)
     }
 
     pub fn delete_selection(&mut self) {
         if self.selection.is_empty() {
-            self.info("Select nodes or a line to delete");
+            self.info("Pick dots or a line to delete.");
             return;
         }
         self.checkpoint();
@@ -571,23 +658,41 @@ impl Studio {
         self.replace_board(preset.board());
     }
 
-    pub fn save(&mut self, path: &str) {
-        let result = serde_json::to_string_pretty(&self.board.to_file())
-            .map_err(|error| error.to_string())
-            .and_then(|json| std::fs::write(path, json).map_err(|error| error.to_string()));
-        match result {
-            Ok(()) => self.info(format!("Saved {path}")),
-            Err(error) => self.error(format!("Could not save {path}: {error}"), Vec::new()),
-        }
+    /// Replaces the board with another one, such as a board opened from a
+    /// link, and says so.
+    pub fn open_board(&mut self, board: Board, notice: impl Into<String>) {
+        self.replace_board(board);
+        self.info(notice);
     }
 
-    pub fn load(&mut self, path: &str) {
-        match read_board(Path::new(path)) {
-            Ok(board) => {
-                self.replace_board(board);
-                self.info(format!("Loaded {path}"));
+    /// The board in the file format (see [`BoardFile`]), as JSON.
+    pub fn file_json(&self) -> String {
+        serde_json::to_string_pretty(&self.board.to_file()).expect("boards serialise")
+    }
+
+    /// Opens a board file's text; `name` is only used in the notice.
+    pub fn open_file(&mut self, name: &str, json: &str) -> bool {
+        match serde_json::from_str::<BoardFile>(json) {
+            Ok(file) => {
+                let board = Board::from_file(&file);
+                let (dots, lines) = (board.nodes().len(), board.lines().len());
+                self.open_board(
+                    board,
+                    format!(
+                        "Opened {name}, a board with {} and {}.",
+                        count(dots, "dot"),
+                        count(lines, "line")
+                    ),
+                );
+                true
             }
-            Err(error) => self.error(format!("Could not load {path}: {error}"), Vec::new()),
+            Err(error) => {
+                self.error(
+                    format!("{name} does not hold a board in the studio's format: {error}."),
+                    Vec::new(),
+                );
+                false
+            }
         }
     }
 
@@ -631,20 +736,20 @@ impl Studio {
         }
     }
 
-    /// Who is to move, as shown in the panel and above the board.
+    /// Who is to move, as shown above the board and in the panel.
     pub fn turn_text(&self) -> String {
         match self.player_name(self.game.to_move()) {
-            _ if self.is_bot_turn() => "The bot is thinking…".to_owned(),
-            "You" => "Your move".to_owned(),
-            player => format!("{player} to move"),
+            _ if self.is_bot_turn() => "The bot is thinking about its move.".to_owned(),
+            "You" => "Your move.".to_owned(),
+            player => format!("{player} to move."),
         }
     }
 
     /// Who won the finished game.
     pub fn winner_text(&self) -> Option<String> {
         Some(match self.player_name(self.winner()?) {
-            "You" => "You win".to_owned(),
-            player => format!("{player} wins"),
+            "You" => "You took the last dot and win.".to_owned(),
+            player => format!("{player} took the last dot and wins."),
         })
     }
 
@@ -732,14 +837,14 @@ impl Studio {
             return false;
         }
         if self.winner().is_some() {
-            self.info("The game is over");
+            self.info("The game is over. Start a new game to play again.");
             return false;
         }
         if self.is_bot_turn() {
-            self.info("Wait for the bot to move");
+            self.info("Wait for the bot to move.");
             return false;
         }
-        self.play(self.selection.nodes.clone(), "Illegal move")
+        self.play(self.selection.nodes.clone(), "These dots cannot be taken")
     }
 
     /// Plays `take`, or flashes it with the reason it is illegal.
@@ -750,7 +855,7 @@ impl Studio {
                 true
             }
             Err(error) => {
-                self.error(format!("{refusal}: {error}"), take);
+                self.error(format!("{refusal}: {error}."), take);
                 false
             }
         }
@@ -767,7 +872,7 @@ impl Studio {
         self.game_topology = self.board.topology();
         self.after_move();
         if self.board.is_empty() {
-            self.info("The board is empty: draw something first");
+            self.info("The board is empty. Draw some dots first.");
         }
     }
 
@@ -783,13 +888,13 @@ impl Studio {
         self.mode == Mode::Play && self.hint.is_some()
     }
 
-    /// The requested hint, if any.
-    pub fn hint(&self, solver: &Solver) -> Option<Hint> {
+    /// The requested hint, if any, from what the solver has answered.
+    pub fn hint(&self, answers: &Answers) -> Option<Hint> {
         let indexed = self.position()?;
         let position = self.hint.as_ref().filter(|_| self.mode == Mode::Play)?;
-        let candidates: Vec<Nodes> = match solver.analysis(position) {
-            Some(analysis) => analysis.winning_moves().collect(),
-            None => match solver.winning(position) {
+        let candidates: Vec<Nodes> = match answers.winning_moves(position) {
+            Some(moves) => moves.to_vec(),
+            None => match answers.winning(position) {
                 Some(take) => take.into_iter().collect(),
                 None => return Some(Hint::Searching),
             },
@@ -812,21 +917,20 @@ impl Studio {
         })
     }
 
-    /// Plays the bot's move once it is due and known. Returns whether it
-    /// moved.
-    pub fn bot_step(&mut self, solver: &Solver) -> bool {
-        if !self.is_bot_turn() || self.clock - self.turn_started < BOT_DELAY {
+    /// Plays the bot's move once its pause is over and the solver has
+    /// answered for the current position. With `hurry` (the reader pressed
+    /// Move now), it moves at once with what is known: a winning move if
+    /// one was found, else the smallest move. Returns whether it moved.
+    pub fn bot_step(&mut self, answers: &Answers, hurry: bool) -> bool {
+        if !self.is_bot_turn() || (!hurry && self.clock - self.turn_started < BOT_DELAY) {
             return false;
         }
         let take = match &self.position {
             Ok(indexed) => {
                 let position = &indexed.position;
-                let take = match solver.winning(position) {
+                let take = match answers.winning(position) {
                     Some(take) => take.or_else(|| smallest_move(position)),
-                    // Told to hurry: whatever is known already, else small.
-                    None if solver.is_stopped(&Query::Winning(position.clone())) => solver
-                        .cached_winning_move(position)
-                        .or_else(|| smallest_move(position)),
+                    None if hurry => smallest_move(position),
                     None => return false,
                 };
                 match take {
@@ -834,16 +938,23 @@ impl Studio {
                     None => return false,
                 }
             }
-            // Too big to solve: take any single node.
+            // Too big to solve: take any single dot.
             Err(_) => match self.board.nodes().iter().find(|node| self.is_live(node.id)) {
                 Some(node) => vec![node.id],
                 None => return false,
             },
         };
-        self.play(take, "The bot chose an illegal move")
+        self.play(take, "The bot chose dots that cannot be taken")
     }
 
-    /// What the solver should work on now, most important first.
+    /// Seconds until the bot may move, while it waits for its turn's pause.
+    pub fn bot_wait(&self) -> Option<f64> {
+        self.is_bot_turn()
+            .then(|| (self.turn_started + BOT_DELAY - self.clock).max(0.0))
+    }
+
+    /// What the solver should work on now, most important first. Nothing is
+    /// asked unless the reader asked for analysis, a hint or a bot.
     pub fn demand(&self) -> Vec<Query> {
         let Some(indexed) = self.position() else {
             return Vec::new();
@@ -856,21 +967,20 @@ impl Studio {
                 wanted.push(query);
             }
         };
-        if self.is_bot_turn() || self.hint.is_some() {
+        if self.is_bot_turn() || self.is_hinting() {
             want(Query::Winning(position.clone()));
         }
-        if self.reveal.is_some() {
-            want(Query::Nimber(position.clone()));
-        }
         if self.analysis {
-            want(if playing && !position.is_empty() {
-                Query::Analyse(position.clone())
-            } else {
-                Query::Nimber(position.clone())
-            });
+            // The pieces give the nimber too.
+            want(Query::Parts(position.clone()));
+            if playing && !position.is_empty() {
+                want(Query::WinningMoves(position.clone()));
+            }
             if let Some(Ok(after)) = self.after_selection() {
                 want(Query::Nimber(after));
             }
+        } else if self.reveal.is_some() {
+            want(Query::Nimber(position.clone()));
         }
         wanted
     }
@@ -884,16 +994,20 @@ fn smallest_move(position: &Position) -> Option<Nodes> {
         .min_by_key(|take| (take.count_ones(), *take))
 }
 
-fn read_board(path: &Path) -> Result<Board, String> {
-    let json = std::fs::read_to_string(path).map_err(|error| error.to_string())?;
-    let file: BoardFile = serde_json::from_str(&json).map_err(|error| error.to_string())?;
-    Ok(Board::from_file(&file))
+/// `n` things, as "1 dot" or "3 dots".
+pub fn count(n: usize, thing: &str) -> String {
+    if n == 1 {
+        format!("1 {thing}")
+    } else {
+        format!("{n} {thing}s")
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{Duration, Instant};
+    use crate::query::answer_all;
+    use taking_game::Evaluator;
 
     fn row(n: usize) -> (Board, Vec<NodeId>) {
         let mut board = Board::default();
@@ -1036,17 +1150,16 @@ mod tests {
         assert!(studio.take());
         assert!(studio.is_bot_turn());
         assert!(!studio.can_select());
-        // The bot waits for its delay and for the solver.
-        let mut solver = Solver::default();
+        // The bot waits for its pause and for the solver.
+        let mut answers = Answers::default();
+        let evaluator = Evaluator::with_threads(1);
         studio.set_clock(0.1);
-        assert!(!studio.bot_step(&solver));
+        assert_eq!(studio.bot_wait(), Some(0.4));
+        answer_all(&evaluator, &studio.demand(), &mut answers);
+        assert!(!studio.bot_step(&answers, false));
         studio.set_clock(1.0);
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while !studio.bot_step(&solver) {
-            assert!(Instant::now() < deadline);
-            solver.update(studio.demand());
-            std::thread::sleep(Duration::from_millis(1));
-        }
+        assert!(!studio.bot_step(&Answers::default(), false));
+        assert!(studio.bot_step(&answers, false));
         assert_eq!(studio.game().history().len(), 2);
         assert!(!studio.is_bot_turn());
         studio.undo();
@@ -1062,12 +1175,9 @@ mod tests {
         studio.bot_side = Player::First;
         studio.set_mode(Mode::Play);
         studio.set_clock(1.0);
-        let mut solver = Solver::default();
-        solver.update(studio.demand());
-        assert!(solver.running().is_some());
-        solver.stop();
-        solver.update(studio.demand());
-        assert!(studio.bot_step(&solver));
+        let answers = Answers::default();
+        assert!(!studio.bot_step(&answers, false));
+        assert!(studio.bot_step(&answers, true));
         assert_eq!(studio.game().history()[0].len(), 1);
     }
 
@@ -1104,8 +1214,22 @@ mod tests {
         studio.toggle_hint();
         assert_eq!(
             studio.demand(),
-            [Query::Winning(position.clone()), Query::Nimber(position)]
+            [
+                Query::Winning(position.clone()),
+                Query::Nimber(position.clone())
+            ]
         );
+        // With live analysis, the pieces stand in for the revealed nimber.
+        studio.toggle_analysis();
+        assert_eq!(
+            studio.demand(),
+            [
+                Query::Winning(position.clone()),
+                Query::Parts(position.clone()),
+                Query::WinningMoves(position)
+            ]
+        );
+        studio.toggle_analysis();
         // Both are forgotten once the position changes.
         let first = studio.board().nodes()[0].id;
         studio.select_move(vec![first]);
@@ -1118,11 +1242,13 @@ mod tests {
         let second = studio.board().nodes()[1].id;
         studio.click_node(second);
         let demand = studio.demand();
-        assert!(matches!(demand[0], Query::Analyse(_)));
-        assert!(matches!(demand[1], Query::Nimber(_)));
-        // The editor only needs the nimber of the board.
+        assert!(matches!(
+            demand[..],
+            [Query::Parts(_), Query::WinningMoves(_), Query::Nimber(_)]
+        ));
+        // The editor only needs the pieces of the board.
         studio.set_mode(Mode::Edit);
-        assert!(matches!(studio.demand()[..], [Query::Nimber(_)]));
+        assert!(matches!(studio.demand()[..], [Query::Parts(_)]));
     }
 
     #[test]
@@ -1132,16 +1258,11 @@ mod tests {
         board.add_line(ids[..3].to_vec()).unwrap();
         board.add_line(ids[3..].to_vec()).unwrap();
         let mut studio = human_game(board);
-        let mut solver = Solver::default();
+        let mut answers = Answers::default();
         studio.toggle_hint();
-        assert_eq!(studio.hint(&solver), Some(Hint::Searching));
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while studio.hint(&solver) == Some(Hint::Searching) {
-            assert!(Instant::now() < deadline);
-            solver.update(studio.demand());
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        let hint = |studio: &Studio| match studio.hint(&solver) {
+        assert_eq!(studio.hint(&answers), Some(Hint::Searching));
+        answer_all(&Evaluator::with_threads(1), &studio.demand(), &mut answers);
+        let hint = |studio: &Studio| match studio.hint(&answers) {
             Some(Hint::Move { nodes, extends }) => (nodes, extends),
             other => panic!("expected a winning move, got {other:?}"),
         };
@@ -1158,25 +1279,36 @@ mod tests {
     }
     #[test]
     fn boards_round_trip_through_files() {
-        let path =
-            std::env::temp_dir().join(format!("nim_studio_test_{}.json", std::process::id()));
-        let path = path.to_str().unwrap().to_owned();
         let mut studio = Studio::new(Preset::Triangle(3).board());
-        studio.save(&path);
-        assert!(!studio.notice().unwrap().error);
+        let json = studio.file_json();
         let saved = studio.board().clone();
         studio.set_mode(Mode::Play);
-        studio.load_preset(Preset::Heap(2));
-        studio.load(&path);
-        std::fs::remove_file(&path).unwrap();
+        studio.load_preset(Preset::Heaps(vec![2]));
+        assert!(studio.take_fit_request());
+        assert!(studio.open_file("board.json", &json));
+        assert!(!studio.notice().unwrap().error);
         assert_eq!(studio.mode(), Mode::Edit);
         assert_eq!(studio.board().to_file(), saved.to_file());
         assert!(studio.take_fit_request());
-        // Loading is undoable; a missing file changes nothing.
+        // Opening is undoable; a broken file changes nothing.
         studio.undo();
         assert_eq!(studio.board().nodes().len(), 2);
-        studio.load(&path);
+        assert!(!studio.open_file("notes.txt", "{\"dots\": 3}"));
         assert!(studio.notice().unwrap().error);
         assert_eq!(studio.board().nodes().len(), 2);
+    }
+
+    #[test]
+    fn notices_fade_and_flashes_end_with_the_clock() {
+        let (board, ids) = row(2);
+        let mut studio = Studio::new(board);
+        studio.set_clock(10.0);
+        assert!(!studio.make_line(&[ids[0]]));
+        assert!(studio.is_flashing(ids[0]));
+        studio.set_clock(10.0 + FLASH_SECONDS);
+        assert!(!studio.is_flashing(ids[0]));
+        assert!(studio.notice().is_some());
+        studio.set_clock(10.0 + NOTICE_SECONDS);
+        assert!(studio.notice().is_none());
     }
 }

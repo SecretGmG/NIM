@@ -1,4 +1,4 @@
-//! Boards and games as plain data, independent of Bevy's ECS.
+//! Boards and games as plain data.
 //!
 //! A [`Board`] is what the editor draws: positioned nodes and lines (sets of
 //! nodes). A [`Game`] is a sequence of moves played on a board. Both convert
@@ -9,9 +9,10 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use bevy::math::Vec2;
 use serde::{Deserialize, Serialize};
 use taking_game::{MAX_NODES, Nodes, Position, nodes_iter};
+
+use crate::geom::Vec2;
 
 /// A process-wide unique revision number. A value carries the revision of its
 /// last mutation, so equal revisions mean equal contents, even after undo
@@ -57,9 +58,9 @@ pub enum LineError {
 impl fmt::Display for LineError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            LineError::TooFewNodes => "a line needs at least two nodes",
-            LineError::UnknownNode => "the line refers to a deleted node",
-            LineError::Duplicate => "this line already exists",
+            LineError::TooFewNodes => "a line needs at least two dots",
+            LineError::UnknownNode => "one of its dots is no longer on the board",
+            LineError::Duplicate => "there is already a line through exactly these dots",
         })
     }
 }
@@ -234,7 +235,7 @@ impl Board {
         let (min, max) = (a.min(b), a.max(b));
         self.nodes
             .iter()
-            .filter(|node| live(node.id) && node.pos.cmpge(min).all() && node.pos.cmple(max).all())
+            .filter(|node| live(node.id) && min.le(node.pos) && node.pos.le(max))
             .map(|node| node.id)
             .collect()
     }
@@ -350,7 +351,7 @@ impl fmt::Display for TooManyNodes {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "{} nodes are in play; the solver handles at most {MAX_NODES}",
+            "{} dots are in play, but the solver handles at most {MAX_NODES}",
             self.0
         )
     }
@@ -393,9 +394,9 @@ pub enum MoveError {
 impl fmt::Display for MoveError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            MoveError::Empty => "select at least one node",
-            MoveError::NotLive => "some selected nodes are already taken",
-            MoveError::NotOnOneLine => "the selected nodes do not lie on one common line",
+            MoveError::Empty => "pick at least one dot",
+            MoveError::NotLive => "some of the picked dots are already taken",
+            MoveError::NotOnOneLine => "the picked dots do not lie together on one line",
         })
     }
 }

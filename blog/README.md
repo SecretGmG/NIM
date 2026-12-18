@@ -24,7 +24,7 @@ npm test                         # check the engine under node (in blog/)
 
 `npm run dev` only reassembles the page (sections, css, js). After changing
 Rust, run `sh blog/build.sh` again. Wasm builds use `target/web`, so they do
-not fight with desktop builds in `target/`. Pushing to `main` deploys the
+not fight with native builds in `target/`. Pushing to `main` deploys the
 page (`.github/workflows/pages.yml`).
 
 To build into another folder (so two people can build at once without
@@ -53,31 +53,39 @@ Only edit your own section, script and binding module. If you need something
 in `js/lib`, `css` or the shared bindings, keep it small and general, and say
 so in your change.
 
-## The play page
+## The play page: NIM Studio
 
-`play.html` is a second page where the reader draws any board, plays it
-against another person or the bot, and analyses it, after NIM Studio
-(`crates/nim_studio`). The build copies it into `dist` as it is; it is not
-assembled from sections. Its code is in `js/play/` and its styles in
-`css/play.css`:
+`play.html` is NIM Studio, a second page where the reader draws any board,
+plays it against another person or the bot, and analyses it. The build
+copies it into `dist` as it is; it is not assembled from sections. Open
+<http://localhost:8000/play.html> after `npm run dev`.
+
+Everything the studio does is decided in Rust, in `crates/nim_studio`: the
+board and its edits, gestures, keys, turns, undo, the bot, links and files,
+which questions to ask the solver, and every sentence the page shows. The
+page reaches it through the `Studio` class of `crates/nim_web/src/studio.rs`,
+and `Studio.view()` returns everything to draw as JSON. The page's own code
+in `js/play/` only carries events in and pictures out, one job per file:
 
 | File | What |
 | --- | --- |
-| `model.js` | The drawn board as plain values (dots, lines, edits) and the position it gives the engine. |
-| `game.js`, `session.js` | Turns, undo, who won; every command of the page, as in Studio's `studio.rs`. |
-| `codec.js` | The board in the address (`play.html#1.…`) and in localStorage. Bump the version when the format changes. |
-| `shape.js` | How a line is drawn: a stroke through dots in a row, a closed loop around dots that are not. |
-| `solver.js`, `worker.js` | The engine in a Web Worker. A question that runs too long is stopped by ending the worker. |
-| `view.js`, `main.js` | The SVG board with zoom, pan and gestures; the panel and keyboard. |
+| `main.js` | Starts the pieces and runs the frame loop: tick, ask the solver, draw. |
+| `input.js` | Mouse, touch (two fingers zoom and pan), wheel and keys, passed to the studio. |
+| `view.js` | Draws the board as the studio describes it, in SVG. Tells `background.js` where the dots in play are. |
+| `panel.js` | The panel and the lines over the board; buttons become studio commands. |
+| `solver.js`, `worker.js` | The studio's questions, one at a time, in a Web Worker with its own engine. A question nobody wants any more is stopped by ending the worker. |
+| `store.js` | The board in the address (`play.html#1.…`) and, with the settings, in localStorage. |
+| `files.js` | Saving and opening board files (the studio's JSON format), copying the link. |
+| `background.js` | The Newton basins behind the board, on `<canvas id="background">`, in WebGL 2. The studio knows nothing about them: `main.js` passes the dots in play as roots, keeps the reader's choice (Newton basins or None) in localStorage, and falls back to None where the browser cannot draw them or draws them too slowly. `play.html?software` allows software WebGL, for tests in a headless browser. |
 
-Everything except `view.js`, `main.js` and the worker runs under node and is
-tested in `test/play.test.mjs`. The page asks the solver the cheapest
-question that answers what it shows: `botMove` and `winningMove` for the bot
-and the hint, `winningMoves` (one "is this zero?" per move, in
-`crates/nim_web/src/play.rs`) for the list of winning moves, and exact
-nimbers only where a nimber is displayed. It asks nothing unless the reader
-asks for analysis, a hint or a bot. `window.nimPlay` and `window.playTimings` show the state
-and how long each answer took.
+The solver is asked nothing unless the reader asks for analysis, a hint or
+a bot. Questions are plain JSON (`Studio.queries()`); the worker answers
+them with `solveQuery` and the page hands the answers back with
+`Studio.answer()`, in any order: answers to questions nobody asks any more
+are ignored. `test/play.test.mjs` checks the binding under node, and the
+studio's rules are tested in `cargo test -p nim_studio`.
+`window.nimPlay` and `window.playTimings` show the state and how long each
+answer took.
 
 ## Add a figure
 

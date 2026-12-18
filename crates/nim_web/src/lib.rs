@@ -15,8 +15,8 @@ mod solver;
 // 1 game, 2 theory, 3 search, 4 canon, 5 symmetry.
 mod canon;
 mod game;
-mod play;
 mod search;
+mod studio;
 mod symmetry;
 mod theory;
 

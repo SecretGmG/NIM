@@ -11,13 +11,10 @@ repository = "https://github.com/SecretGmG/NIM"
 [workspace.dependencies]
 impartial = { path = "crates/impartial" }
 taking_game = { path = "crates/taking_game" }
+nim_studio = { path = "crates/nim_studio" }
 rayon = "1.11"
 rustc-hash = "2.1"
 criterion = { version = "0.8", features = ["html_reports"] }
 
 [profile.release]
 debug = "line-tables-only"
-
-# Bevy is unbearably slow without optimised dependencies, even in debug builds.
-[profile.dev.package."*"]
-opt-level = 2

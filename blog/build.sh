@@ -23,7 +23,7 @@ if [ "${1:-}" != "--page" ]; then
         exit 1
     fi
 
-    # A separate target directory, so desktop builds in target/ are not disturbed.
+    # A separate target directory, so native builds in target/ are not disturbed.
     # Fat LTO and one codegen unit make the module smaller and faster; the
     # workspace's release profile is left as it is for native builds.
     export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$root/target/web}"
