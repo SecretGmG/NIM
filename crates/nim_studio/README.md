@@ -57,9 +57,30 @@ the bot: *Move now* plays at once with what is known). Boards with more than
 ## View
 
 Right or middle drag pans, the wheel zooms about the cursor, F frames the
-board. The background is *Newton basins* (each point coloured by the node
-Newton's method converges to, with the roots orbiting their nodes), animated
-*potential contours*, or plain; both fields are computed on the GPU.
+board. The background is *Newton basins* (the default: each point coloured
+by the node Newton's method converges to, with the roots orbiting their
+nodes, computed on the GPU and drawn as coarse dithered pixels at 12 frames
+per second) or *None*, for weak hardware: the app then redraws only on input
+and at least twice a second, so the hand-drawn outlines keep boiling.
+
+## Look
+
+Near-black ground, a small flat palette and wobbly outlines that cycle
+through a few frames, after Baba Is You; film grain over the canvas and the
+panel. Colour carries state: off-white nodes are live, grey ones cannot join
+the move being chosen, yellow is the selection, cyan rings mark nodes that
+can still join it, green is a hint or winning move, red an error. Palette,
+fonts and motion timings live in `theme`. Titles use
+[Silkscreen](https://github.com/googlefonts/silkscreen) Bold (SIL OFL 1.1,
+`assets/fonts/OFL.txt`); body text keeps egui's default fonts.
+
+To check the look without clicking around, `NIM_STUDIO_SHOT=out.png` saves a
+screenshot two seconds after start and quits; `NIM_STUDIO_SCENE` sets up a
+scene first (see `shot.rs`):
+
+```sh
+NIM_STUDIO_SCENE=play,take,pick,hint NIM_STUDIO_SHOT=play.png cargo run -p nim_studio --release
+```
 
 ## Code
 
@@ -72,5 +93,7 @@ Newton's method converges to, with the roots orbiting their nodes), animated
 | `canvas` | paints the board with egui |
 | `panel`, `ui` | the side panel; the egui pass, shortcuts and overlays |
 | `solver` | background queries with cancellation |
-| `background` | the GPU fields behind the board |
+| `background` | the GPU field behind the board |
+| `theme` | palette, fonts, motion constants and the egui style |
 | `presets` | well-known boards from `taking_game::Builder` |
+| `shot` | scripted screenshots for development |

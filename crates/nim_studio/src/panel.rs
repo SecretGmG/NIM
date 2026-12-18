@@ -1,17 +1,16 @@
 //! The side panel: mode, board or game controls, analysis and view.
 
-use bevy_egui::egui::{self, Color32, RichText};
+use bevy_egui::egui::{self, RichText};
 
 use crate::background::Background;
-use crate::canvas::{AMBER, GREEN, INK, MINT, MUTED, Marks, RED};
+use crate::canvas::Marks;
 use crate::model::{MoveError, Player};
 use crate::presets::Preset;
 use crate::solver::{Query, Solver};
 use crate::studio::{Hint, Mode, Opponent, Studio};
+use crate::theme::{self, CYAN, EDGE, GREEN, INK, MUTED, PINK, RED, YELLOW};
 
 pub const WIDTH: f32 = 292.0;
-pub const PANEL: Color32 = Color32::from_rgb(17, 23, 35);
-const FIELD: Color32 = Color32::from_rgb(10, 14, 22);
 
 /// Panel settings that are not part of the studio state.
 pub struct Prefs {
@@ -36,40 +35,6 @@ pub struct Panel<'a> {
     pub background: &'a mut Background,
     pub prefs: &'a mut Prefs,
     pub marks: &'a mut Marks,
-}
-
-pub fn theme(ctx: &egui::Context) {
-    use egui::Color32 as C;
-    ctx.set_theme(egui::Theme::Dark);
-    ctx.global_style_mut(|style| {
-        style.spacing.item_spacing = egui::vec2(8.0, 6.0);
-        style.spacing.button_padding = egui::vec2(10.0, 5.0);
-        style.spacing.interact_size.y = 28.0;
-        style.spacing.combo_width = 120.0;
-        let v = &mut style.visuals;
-        v.panel_fill = PANEL;
-        v.window_fill = PANEL;
-        v.window_stroke = egui::Stroke::new(1.0, C::from_rgb(44, 56, 76));
-        v.extreme_bg_color = FIELD;
-        v.selection.bg_fill = C::from_rgb(30, 72, 74);
-        v.selection.stroke = egui::Stroke::new(1.0, MINT);
-        v.hyperlink_color = MINT;
-        v.widgets.noninteractive.fg_stroke.color = C::from_rgb(178, 192, 211);
-        v.widgets.noninteractive.bg_stroke.color = C::from_rgb(36, 46, 63);
-        let w = &mut v.widgets;
-        for (widget, fill) in [
-            (&mut w.inactive, C::from_rgb(29, 39, 56)),
-            (&mut w.hovered, C::from_rgb(40, 55, 76)),
-            (&mut w.active, C::from_rgb(36, 80, 82)),
-            (&mut w.open, C::from_rgb(36, 64, 74)),
-        ] {
-            widget.weak_bg_fill = fill;
-            widget.bg_fill = fill;
-            widget.bg_stroke = egui::Stroke::NONE;
-            widget.fg_stroke.color = C::from_rgb(226, 234, 244);
-            widget.corner_radius = 5.into();
-        }
-    });
 }
 
 /// A nimber in the usual star notation. (The default fonts have no U+2217.)
@@ -101,7 +66,7 @@ impl Panel<'_> {
     }
 
     fn mode_switch(&mut self, ui: &mut egui::Ui) {
-        let label = |text: &str| RichText::new(text).size(15.0).strong();
+        let label = |text: &str| RichText::new(text).font(theme::display(16.0));
         let options = [
             (Mode::Edit, label("Edit"), "E"),
             (Mode::Play, label("Play"), "P"),
@@ -244,14 +209,28 @@ impl Panel<'_> {
     fn status(&mut self, ui: &mut egui::Ui) {
         let studio = &*self.studio;
         let (headline, colour) = if let Some(text) = studio.winner_text() {
-            (text, AMBER)
+            let colour = match studio.winner() {
+                Some(_) if studio.opponent == Opponent::Human => YELLOW,
+                Some(winner) if studio.is_bot(winner) => RED,
+                _ => GREEN,
+            };
+            (text, colour)
         } else if studio.board().is_empty() {
             ("Draw a board first".to_owned(), MUTED)
         } else {
-            let colour = if studio.is_bot_turn() { MUTED } else { INK };
+            let player = studio.game().to_move();
+            let colour = if studio.is_bot(player) {
+                MUTED
+            } else {
+                theme::player_colour(player == Player::First)
+            };
             (studio.turn_text(), colour)
         };
-        ui.label(RichText::new(headline).size(17.0).strong().color(colour));
+        ui.label(
+            RichText::new(headline)
+                .font(theme::display(16.0))
+                .color(colour),
+        );
         let detail = if studio.winner().is_some() {
             "Whoever takes the last node wins.".to_owned()
         } else if !studio.can_select() {
@@ -319,7 +298,11 @@ impl Panel<'_> {
             if self.studio.shows_nimber() {
                 match self.solver.nimber(&position) {
                     Some(nimber) => {
-                        ui.label(RichText::new(star(nimber)).size(20.0).strong().color(MINT));
+                        ui.label(
+                            RichText::new(star(nimber))
+                                .font(theme::display(24.0))
+                                .color(CYAN),
+                        );
                     }
                     None => {
                         ui.spinner();
@@ -547,29 +530,38 @@ impl Panel<'_> {
 
 fn header(ui: &mut egui::Ui) {
     ui.horizontal(|ui| {
-        let (rect, _) = ui.allocate_exact_size(egui::vec2(28.0, 28.0), egui::Sense::hover());
+        // Three nodes on a line, as chunky blocks.
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(30.0, 30.0), egui::Sense::hover());
         let points = [
-            rect.left_bottom() + egui::vec2(4.0, -5.0),
-            rect.center_top() + egui::vec2(0.0, 5.0),
-            rect.right_bottom() + egui::vec2(-4.0, -5.0),
+            rect.left_bottom() + egui::vec2(5.0, -6.0),
+            rect.center_top() + egui::vec2(0.0, 6.0),
+            rect.right_bottom() + egui::vec2(-5.0, -6.0),
         ];
         for i in 0..3 {
             ui.painter()
-                .line_segment([points[i], points[(i + 1) % 3]], (1.6, MINT));
+                .line_segment([points[i], points[(i + 1) % 3]], (3.0, PINK));
         }
         for point in points {
-            ui.painter().circle_filled(point, 3.4, MINT);
+            let block = egui::Rect::from_center_size(point, egui::vec2(9.0, 9.0));
+            ui.painter().rect_filled(block, 0.0, INK);
         }
-        ui.label(RichText::new("NIM Studio").strong().size(21.0).color(INK));
+        ui.label(
+            RichText::new("NIM STUDIO")
+                .font(theme::display(24.0))
+                .color(INK),
+        );
     });
-    ui.add_space(6.0);
+    ui.add_space(8.0);
 }
 
 fn section(ui: &mut egui::Ui, title: &str, note: &str) {
-    ui.add_space(8.0);
-    ui.separator();
+    ui.add_space(10.0);
+    let (rect, _) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 2.0), egui::Sense::hover());
+    ui.painter().rect_filled(rect, 0.0, EDGE);
+    ui.add_space(2.0);
     ui.horizontal(|ui| {
-        ui.label(RichText::new(title).monospace().size(11.5).color(MINT));
+        ui.label(RichText::new(title).font(theme::display(16.0)).color(PINK));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.label(RichText::new(note).color(MUTED).small());
         });
@@ -656,7 +648,7 @@ fn shortcuts(ui: &mut egui::Ui, mode: Mode) {
                 .spacing([10.0, 4.0])
                 .show(ui, |ui| {
                     for (keys, action) in rows.iter().chain(common) {
-                        ui.label(RichText::new(*keys).monospace().size(11.5).color(INK));
+                        ui.label(RichText::new(*keys).monospace().size(12.0).color(INK));
                         ui.label(RichText::new(*action).color(MUTED).small());
                         ui.end_row();
                     }

@@ -2,11 +2,15 @@
 //!
 //! The nodes in play are the roots of a polynomial. *Newton basins* colours
 //! each point by the root Newton's method converges to from there, with the
-//! roots slowly orbiting their nodes; *potential contours* draws level sets
-//! of an electrostatic potential, drifting outwards. A compute shader writes
-//! the field for the visible part of the plane into a persistent texture
-//! whenever the view or the roots change, and a material samples it behind
-//! the board.
+//! roots slowly orbiting their nodes. A compute shader writes the basin and
+//! the convergence speed for the visible part of the plane into a persistent
+//! texture, at a few screen pixels per texel, whenever the view or the roots
+//! change. A material draws it behind the board as chunky pixels, shaded in
+//! a few ordered-dither bands of the theme's basin tints.
+//!
+//! The roots move in steps of [`FPS`], stop-motion style, so the field is
+//! recomputed and the window redrawn only that often. *None* hides it, and
+//! the app then idles between inputs.
 use bevy::{
     asset::{RenderAssetUsages, load_internal_asset, uuid_handle},
     core_pipeline::schedule::camera_driver,
@@ -28,26 +32,28 @@ use bevy::{
 };
 
 use crate::studio::Studio;
+use crate::theme;
 
 #[derive(Resource, Default, Clone, Copy, PartialEq, Eq)]
 pub enum Background {
     #[default]
-    Newton = 0,
-    Contours = 1,
+    Newton,
     Plain,
 }
 
 impl Background {
-    pub const ALL: [Self; 3] = [Self::Newton, Self::Contours, Self::Plain];
+    pub const ALL: [Self; 2] = [Self::Newton, Self::Plain];
 
     pub fn name(self) -> &'static str {
         match self {
             Self::Newton => "Newton basins",
-            Self::Contours => "Potential contours",
-            Self::Plain => "Plain",
+            Self::Plain => "None",
         }
     }
 }
+
+/// Frames per second of the animated background.
+pub const FPS: f32 = 12.0;
 
 pub struct BackgroundPlugin;
 
@@ -55,6 +61,10 @@ const SHADER: Handle<Shader> = uuid_handle!("af89adc1-1059-420c-9847-5f1567b705a
 const WAVES: Handle<Shader> = uuid_handle!("a1f373bc-590b-4077-852b-90dcd145ba29");
 const SIZE: UVec2 = UVec2::new(1024, 768);
 const FORMAT: TextureFormat = TextureFormat::Rgba16Float;
+/// Logical screen pixels per texel, for the low-resolution look.
+const PIXEL: f32 = 3.0;
+/// Texels times roots per update, to keep large boards fast.
+const BUDGET: f32 = 8_000_000.;
 
 impl Plugin for BackgroundPlugin {
     fn build(&self, app: &mut App) {
@@ -88,7 +98,6 @@ struct Params {
     centre: Vec2,
     size: Vec2,
     resolution: UVec2,
-    style: u32,
     count: u32,
     #[shader(size(runtime))]
     roots: Vec<Vec2>,
@@ -97,10 +106,29 @@ struct Params {
 #[derive(Asset, TypePath, AsBindGroup, Clone)]
 struct Waves {
     #[uniform(0)]
-    settings: Vec3,
+    look: Look,
     #[texture(1)]
-    #[sampler(2)]
     image: Handle<Image>,
+}
+
+/// What the material needs besides the field: its active size in texels
+/// and the palette, in sRGB.
+#[derive(Clone, PartialEq, ShaderType)]
+struct Look {
+    size: Vec2,
+    ground: Vec4,
+    basins: [Vec4; 4],
+}
+
+impl Default for Look {
+    fn default() -> Self {
+        let rgba = |c: bevy_egui::egui::Color32| Vec4::from_array(c.to_normalized_gamma_f32());
+        Self {
+            size: Vec2::ONE,
+            ground: rgba(theme::GROUND),
+            basins: theme::BASINS.map(rgba),
+        }
+    }
 }
 
 impl Material2d for Waves {
@@ -123,7 +151,7 @@ fn setup(
     commands.spawn((
         Mesh2d(meshes.add(Rectangle::new(1., 1.))),
         MeshMaterial2d(waves.add(Waves {
-            settings: Vec3::ONE,
+            look: Look::default(),
             image: image.clone(),
         })),
         Transform::from_xyz(0., 0., -5.),
@@ -134,25 +162,16 @@ fn setup(
     });
 }
 
-/// The part of the texture to compute: the window's aspect ratio within the
-/// texture, shrunk for expensive high-degree fields to keep frames fast.
-fn resolution(style: Background, count: u32, aspect: f32) -> UVec2 {
-    let budget = if style == Background::Newton {
-        8_000_000.
-    } else {
-        64_000_000.
-    };
-    let full = SIZE.as_vec2();
-    let fitted = if aspect >= full.x / full.y {
-        Vec2::new(full.x, full.x / aspect)
-    } else {
-        Vec2::new(full.y * aspect, full.y)
-    };
-    let ratio = budget / (fitted.x * fitted.y) / count.max(1) as f32;
-    (fitted * ratio.sqrt().min(1.))
-        .round()
-        .as_uvec2()
-        .clamp(UVec2::ONE, SIZE)
+/// The part of the texture to compute for a window of `window` logical
+/// pixels: one texel per [`PIXEL`] pixels in the window's shape, within the
+/// texture, shrunk further for many roots to keep frames fast.
+fn resolution(count: u32, window: Vec2) -> UVec2 {
+    let mut size = window / PIXEL;
+    size *= (SIZE.as_vec2() / size).min_element().min(1.);
+    size *= (BUDGET / (size.x * size.y) / count.max(1) as f32)
+        .sqrt()
+        .min(1.);
+    size.round().as_uvec2().clamp(UVec2::ONE, SIZE)
 }
 
 type Backdrop<'a> = (
@@ -163,10 +182,7 @@ type Backdrop<'a> = (
 
 // Stagger the orbits by stable node ID so removing a node never resets
 // the others. Only the polynomial moves, well inside each node's disc.
-fn root_position(style: Background, pos: Vec2, id: u32, seconds: f32) -> Vec2 {
-    if style != Background::Newton {
-        return pos;
-    }
+fn root_position(pos: Vec2, id: u32, seconds: f32) -> Vec2 {
     let angle = seconds * std::f32::consts::TAU / 24. + id as f32 * 2.399963;
     pos + 3. * Vec2::from_angle(angle)
 }
@@ -186,15 +202,15 @@ fn refresh(
     };
     let (material, mut transform, mut visibility) = backdrop.into_inner();
     let size = window.size() * projection.scale;
-    // Cap idle fractal updates at 30 Hz. Edits and camera changes still
-    // reach the GPU on the next frame.
-    let seconds = (time.elapsed_secs() * 30.).floor() / 30.;
+    // Move the roots in steps of FPS. Edits and camera changes still reach
+    // the GPU on the next frame.
+    let seconds = (time.elapsed_secs() * FPS).floor() / FPS;
     let roots: Vec<_> = studio
         .board()
         .nodes()
         .iter()
         .filter(|n| studio.is_live(n.id))
-        .map(|n| root_position(*style, n.pos, n.id.0, seconds))
+        .map(|n| root_position(n.pos, n.id.0, seconds))
         .collect();
     if *style == Background::Plain || roots.is_empty() || size.min_element() <= 0. {
         *visibility = Visibility::Hidden;
@@ -205,16 +221,15 @@ fn refresh(
     let params = Params {
         centre: camera.translation.truncate(),
         size,
-        resolution: resolution(*style, count, size.x / size.y),
-        style: *style as u32,
+        resolution: resolution(count, window.size()),
         count,
         roots,
     };
-    let settings = params.resolution.as_vec2().extend(params.style as f32);
+    let active = params.resolution.as_vec2();
     if let Some(mut wave) = waves.get_mut(&material.0)
-        && wave.settings != settings
+        && wave.look.size != active
     {
-        wave.settings = settings;
+        wave.look.size = active;
     }
     if params != field.params {
         transform.scale = size.extend(1.);
@@ -292,35 +307,32 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_newton_roots_orbit_their_nodes() {
+    fn roots_orbit_their_nodes() {
         let pos = Vec2::new(40., -20.);
-        let root = |id, t| root_position(Background::Newton, pos, id, t);
+        let root = |id, t| root_position(pos, id, t);
         assert!((root(0, 0.).distance(pos) - 3.).abs() < 1e-5);
         assert!(root(0, 0.).distance(root(0, 24.)) < 1e-4);
         assert!(root(0, 0.).distance(root(0, 12.)) > 5.);
         assert_ne!(root(0, 0.), root(1, 0.));
-        assert_eq!(root_position(Background::Contours, pos, 1, 6.), pos);
     }
 
     #[test]
     fn dispatch_fits_the_persistent_texture() {
-        for style in Background::ALL {
-            for count in [1, 12, 128, 4096] {
-                for aspect in [0.2, 1.0, 1.6, 5.0] {
-                    let size = resolution(style, count, aspect);
-                    assert!(size.cmpgt(UVec2::ZERO).all());
-                    assert!(size.cmple(SIZE).all());
-                }
+        for count in [1, 12, 128, 4096] {
+            for window in [(200., 1000.), (900., 900.), (1400., 900.), (5000., 1000.)] {
+                let size = resolution(count, Vec2::from(window));
+                assert!(size.cmpgt(UVec2::ZERO).all());
+                assert!(size.cmple(SIZE).all());
             }
         }
-        assert!(
-            resolution(Background::Newton, 128, 1.5)
-                .cmplt(resolution(Background::Newton, 12, 1.5))
-                .all()
-        );
+        let window = Vec2::new(1400., 900.);
+        assert!(resolution(128, window).cmplt(resolution(12, window)).all());
+        // A few pixels per texel on a typical window.
+        assert_eq!(resolution(12, window), (window / PIXEL).round().as_uvec2());
         // Pixels stay square: the computed region has the window's shape.
         for aspect in [0.5, 1.0, 1.6, 3.0] {
-            let size = resolution(Background::Contours, 1, aspect).as_vec2();
+            let window = Vec2::new(4000. * aspect, 4000.);
+            let size = resolution(1, window).as_vec2();
             assert!((size.x / size.y - aspect).abs() < 0.01, "{aspect}: {size}");
         }
     }

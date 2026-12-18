@@ -2,11 +2,14 @@
 //!
 //! The board is redrawn from the [`Studio`] every frame: lines below nodes,
 //! larger lines below smaller ones, then the rings that show selection,
-//! legal additions, hints and the pointer. Painting immediately keeps the
-//! picture in step with the state, crisp at any zoom, and anti-aliased.
+//! legal additions, hints and the pointer. Outlines are drawn by hand, as
+//! it were: every node, ring and line wobbles slightly, and the wobble
+//! "boils" through a few frames (see [`theme::boil`]). Colour alone carries
+//! the state, so the wobble never changes what the board says.
 
 use std::cmp::Reverse;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::f32::consts::TAU;
 
 use bevy::math::Vec2;
 use bevy_egui::egui::{self, Color32, Painter, Pos2, Stroke};
@@ -14,16 +17,10 @@ use bevy_egui::egui::{self, Color32, Painter, Pos2, Stroke};
 use crate::gesture::Gesture;
 use crate::model::{LineShape, NodeId};
 use crate::studio::{Hit, LINE_WIDTH, Mode, NODE_RADIUS, Studio};
+use crate::theme::{
+    self, CYAN, DIM, FAINT, GREEN, GROUND, INK, POP_SECONDS, RED, SETTLE_SECONDS, YELLOW,
+};
 use crate::view::View;
-
-pub const BACKDROP: Color32 = Color32::from_rgb(12, 17, 27);
-pub const INK: Color32 = Color32::from_rgb(226, 233, 242);
-pub const MUTED: Color32 = Color32::from_rgb(140, 156, 178);
-pub const AMBER: Color32 = Color32::from_rgb(255, 196, 61);
-pub const MINT: Color32 = Color32::from_rgb(118, 224, 202);
-pub const GREEN: Color32 = Color32::from_rgb(98, 232, 140);
-pub const RED: Color32 = Color32::from_rgb(242, 92, 92);
-const LABEL: Color32 = Color32::from_rgb(22, 28, 40);
 
 /// Highlights that come from outside the board, such as hovering a move in
 /// the panel.
@@ -39,30 +36,93 @@ pub struct Marks {
     pub line: Option<usize>,
 }
 
-/// The colour of line `index`: hues spread by the golden angle.
-fn line_colour(index: usize) -> Color32 {
-    hsl((166.0 + index as f32 * 137.508) % 360.0, 0.5, 0.64)
+/// When each node last became live or was taken, to animate the change.
+#[derive(Default)]
+pub struct Motion {
+    nodes: HashMap<NodeId, (bool, f64)>,
 }
 
-fn hsl(hue: f32, saturation: f32, lightness: f32) -> Color32 {
-    let chroma = (1.0 - (2.0 * lightness - 1.0).abs()) * saturation;
-    let h = hue / 60.0;
-    let x = chroma * (1.0 - (h % 2.0 - 1.0).abs());
-    let (r, g, b) = match h as u32 {
-        0 => (chroma, x, 0.0),
-        1 => (x, chroma, 0.0),
-        2 => (0.0, chroma, x),
-        3 => (0.0, x, chroma),
-        4 => (x, 0.0, chroma),
-        _ => (chroma, 0.0, x),
+impl Motion {
+    /// Records changes since the last frame; returns whether an animation
+    /// is still running. Nodes seen for the first time settle too.
+    pub fn update(&mut self, studio: &Studio, time: f64) -> bool {
+        let board = studio.board();
+        self.nodes.retain(|&id, _| board.node(id).is_some());
+        let mut running = false;
+        for node in board.nodes() {
+            let live = studio.is_live(node.id);
+            let entry = self.nodes.entry(node.id).or_insert((live, time));
+            if entry.0 != live {
+                *entry = (live, time);
+            }
+            running |= time - entry.1 < POP_SECONDS.max(SETTLE_SECONDS);
+        }
+        running
+    }
+
+    /// Seconds since `id` changed, if it changed recently.
+    fn since(&self, id: NodeId, time: f64) -> Option<f32> {
+        let (_, since) = self.nodes.get(&id)?;
+        let age = time - since;
+        (age < POP_SECONDS.max(SETTLE_SECONDS)).then_some(age as f32)
+    }
+}
+
+/// A deterministic value in [-1, 1] for some integers.
+pub fn noise(a: u32, b: u32, c: u32) -> f32 {
+    let mut h =
+        a.wrapping_mul(0x9e37_79b1) ^ b.wrapping_mul(0x85eb_ca77) ^ c.wrapping_mul(0xc2b2_ae3d);
+    h ^= h >> 15;
+    h = h.wrapping_mul(0x2c1b_3c6d);
+    h ^= h >> 12;
+    (h & 0xffff) as f32 / 32767.5 - 1.0
+}
+
+/// A hand-drawn circle: a polygon whose radius wobbles per boil frame.
+fn blob(centre: Pos2, radius: f32, seed: u32, frame: u32) -> Vec<Pos2> {
+    let sides = (radius * 1.1).clamp(9.0, 22.0) as u32;
+    let wobble = (radius * 0.06).clamp(0.5, 1.6);
+    (0..sides)
+        .map(|k| {
+            let angle = k as f32 / sides as f32 * TAU;
+            let r = radius + wobble * noise(seed, k, frame);
+            centre + r * egui::vec2(angle.cos(), angle.sin())
+        })
+        .collect()
+}
+
+/// A hand-drawn polyline: long segments get wobbling midpoints.
+fn wobbly(points: &[Pos2], closed: bool, amount: f32, seed: u32, frame: u32) -> Vec<Pos2> {
+    let mut out = Vec::new();
+    let count = if closed {
+        points.len()
+    } else {
+        points.len() - 1
     };
-    let m = lightness - chroma / 2.0;
-    let byte = |c: f32| ((c + m) * 255.0).round() as u8;
-    Color32::from_rgb(byte(r), byte(g), byte(b))
+    for i in 0..count {
+        let (a, b) = (points[i], points[(i + 1) % points.len()]);
+        let along = b - a;
+        let normal = along.rot90().normalized();
+        let pieces = (along.length() / 22.0).ceil().max(1.0) as u32;
+        out.push(a);
+        for k in 1..pieces {
+            let t = k as f32 / pieces as f32;
+            let offset = amount * noise(seed, i as u32 * 64 + k, frame);
+            out.push(a + along * t + normal * offset);
+        }
+    }
+    if !closed {
+        out.extend(points.last());
+    }
+    out
 }
 
 fn pos(point: Vec2) -> Pos2 {
     Pos2::new(point.x, point.y)
+}
+
+fn ease_out(t: f32) -> f32 {
+    1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(3)
 }
 
 pub fn paint(
@@ -71,10 +131,12 @@ pub fn paint(
     view: &View,
     gesture: &Gesture,
     marks: &Marks,
+    motion: &Motion,
     labels: bool,
     time: f64,
 ) {
     let screen = |world: Vec2| pos(view.to_screen(world));
+    let frame = theme::boil(time);
     let playing = studio.mode() == Mode::Play;
     let selection = studio.selection();
     let choosing = playing && studio.can_select() && !selection.nodes.is_empty();
@@ -84,7 +146,7 @@ pub fn paint(
         HashSet::new()
     };
     let radius = (NODE_RADIUS / view.scale).max(3.0);
-    let width = (LINE_WIDTH / view.scale).clamp(1.5, 10.0);
+    let width = (LINE_WIDTH / view.scale).clamp(2.0, 10.0);
     let hovered_line = match marks.hover {
         Some(Hit::Line(line)) => Some(line),
         _ => marks.line,
@@ -104,22 +166,29 @@ pub fn paint(
         let hovered = hovered_line == Some(index);
         // While choosing a move, the lines it can lie on stand out.
         let relevant = !choosing || selection.nodes.iter().all(|&id| line.contains(id));
-        let mut colour = if selected { AMBER } else { line_colour(index) };
+        let mut colour = if selected {
+            YELLOW
+        } else {
+            theme::line_colour(index)
+        };
         if hovered {
-            colour = lerp(colour, Color32::WHITE, 0.45);
+            colour = theme::lerp(colour, Color32::WHITE, 0.4);
         }
         if !relevant {
-            colour = colour.gamma_multiply(0.3);
+            colour = theme::lerp(colour, GROUND, 0.72);
         }
         let stroke_width = if selected || hovered {
             width * 1.7
         } else {
             width
         };
+        let amount = (stroke_width * 0.3).clamp(0.6, 2.0);
+        let seed = index as u32 + 1000;
         match &shape {
             LineShape::Path(path) => {
+                let points: Vec<Pos2> = path.iter().map(|&p| screen(p)).collect();
                 painter.line(
-                    path.iter().map(|&p| screen(p)).collect(),
+                    wobbly(&points, false, amount, seed, frame),
                     Stroke::new(stroke_width, colour),
                 );
             }
@@ -127,11 +196,11 @@ pub fn paint(
                 let outline: Vec<Pos2> = hull.iter().map(|&p| screen(p)).collect();
                 painter.add(egui::Shape::convex_polygon(
                     outline.clone(),
-                    colour.gamma_multiply(0.12),
+                    colour.gamma_multiply(0.1),
                     Stroke::NONE,
                 ));
                 painter.add(egui::Shape::closed_line(
-                    outline,
+                    wobbly(&outline, true, amount, seed, frame),
                     Stroke::new(stroke_width, colour),
                 ));
             }
@@ -142,9 +211,9 @@ pub fn paint(
     let dashed = |points: &[Pos2], colour: Color32| {
         painter.extend(egui::Shape::dashed_line(
             points,
-            Stroke::new(1.5, colour),
+            Stroke::new(2.0, colour),
+            8.0,
             6.0,
-            5.0,
         ));
     };
     if let Some((nodes, cursor)) = gesture.stroke() {
@@ -154,7 +223,7 @@ pub fn paint(
             .map(screen)
             .collect();
         points.push(screen(cursor));
-        dashed(&points, AMBER);
+        dashed(&points, YELLOW);
     } else if !playing && selection.nodes.len() >= 2 {
         let points: Vec<Vec2> = selection
             .nodes
@@ -163,7 +232,7 @@ pub fn paint(
             .collect();
         if let Some(shape) = LineShape::of(&points) {
             for (a, b) in shape.segments() {
-                dashed(&[screen(a), screen(b)], AMBER.gamma_multiply(0.8));
+                dashed(&[screen(a), screen(b)], YELLOW.gamma_multiply(0.8));
             }
         }
     }
@@ -171,9 +240,9 @@ pub fn paint(
         let rect = egui::Rect::from_two_pos(screen(a), screen(b));
         painter.rect(
             rect,
-            2.0,
-            AMBER.gamma_multiply(0.06),
-            Stroke::new(1.0, AMBER.gamma_multiply(0.8)),
+            0.0,
+            YELLOW.gamma_multiply(0.06),
+            Stroke::new(1.5, YELLOW.gamma_multiply(0.8)),
             egui::StrokeKind::Inside,
         );
     }
@@ -185,19 +254,25 @@ pub fn paint(
         _ => None,
     };
     let stroke_nodes = gesture.stroke().map_or(&[][..], |(nodes, _)| nodes);
-    let ring = |centre: Pos2, gap: f32, width: f32, colour: Color32| {
-        painter.circle_stroke(centre, radius + gap, Stroke::new(width, colour));
-    };
     for (i, node) in board.nodes().iter().enumerate() {
         let id = node.id;
+        let seed = id.0;
         let centre = screen(node.pos);
+        let ring = |gap: f32, width: f32, colour: Color32| {
+            painter.add(egui::Shape::closed_line(
+                blob(centre, radius + gap, seed ^ 0x5555, frame),
+                Stroke::new(width, colour),
+            ));
+        };
         if !studio.is_live(id) {
-            // A ghost of a taken node, for orientation.
-            painter.circle_stroke(
-                centre,
-                radius * 0.55,
-                Stroke::new(1.0, INK.gamma_multiply(0.16)),
-            );
+            // A trace of a taken node, for orientation.
+            painter.add(egui::Shape::closed_line(
+                blob(centre, radius * 0.45, seed, frame),
+                Stroke::new(1.5, FAINT),
+            ));
+            if let Some(age) = motion.since(id, time) {
+                pop(painter, centre, radius, seed, age / POP_SECONDS as f32);
+            }
             continue;
         }
         let selected = selection.contains(id);
@@ -205,38 +280,43 @@ pub fn paint(
         let fill = if studio.is_flashing(id) {
             RED
         } else if selected {
-            AMBER
+            YELLOW
         } else if dimmed {
-            INK.gamma_multiply(0.32)
+            DIM
         } else {
             INK
         };
-        painter.circle(
-            centre,
-            radius,
+        // Placed or returned nodes drop in a little large and settle.
+        let settle = motion.since(id, time).map_or(1.0, |age| {
+            1.0 + 0.3 * (1.0 - ease_out(age / SETTLE_SECONDS as f32))
+        });
+        let size = radius * settle;
+        // The ground-coloured outline cuts nodes out of the lines below.
+        painter.add(egui::Shape::convex_polygon(
+            blob(centre, size, seed, frame),
             fill,
-            Stroke::new(1.5, BACKDROP.gamma_multiply(0.9)),
-        );
+            Stroke::new((size * 0.2).clamp(1.5, 3.5), GROUND),
+        ));
         if additions.contains(&id) {
-            ring(centre, 3.0, 2.0, MINT);
+            ring(3.5, 2.5, CYAN);
         }
         if marks.hint.contains(&id) {
-            ring(centre, 4.0 + 3.0 * pulse, 2.5, GREEN);
+            ring(7.0 + 2.5 * pulse, 3.0, GREEN);
         }
         if marks.preview.contains(&id) {
-            ring(centre, 4.0, 2.0, GREEN.gamma_multiply(0.8));
+            ring(7.0, 2.5, GREEN.gamma_multiply(0.85));
         }
         if stroke_nodes.contains(&id) {
-            ring(centre, 5.0, 2.0, AMBER);
+            ring(7.0, 2.5, YELLOW);
         }
         if !dimmed && hovered_node == Some(id) {
-            ring(centre, 2.5, 1.5, Color32::WHITE.gamma_multiply(0.9));
+            ring(3.0, 2.0, Color32::WHITE);
         }
         if labels && radius >= 8.0 {
             let colour = if dimmed {
-                INK.gamma_multiply(0.5)
+                INK.gamma_multiply(0.6)
             } else {
-                LABEL
+                GROUND
             };
             painter.text(
                 centre,
@@ -249,14 +329,33 @@ pub fn paint(
     }
 }
 
-fn lerp(a: Color32, b: Color32, t: f32) -> Color32 {
-    let mix = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
-    Color32::from_rgba_premultiplied(
-        mix(a.r(), b.r()),
-        mix(a.g(), b.g()),
-        mix(a.b(), b.b()),
-        mix(a.a(), b.a()),
-    )
+/// A taken node shrinking into a ring and a few chips flying off; `t` runs
+/// from 0 to 1.
+fn pop(painter: &Painter, centre: Pos2, radius: f32, seed: u32, t: f32) {
+    let e = ease_out(t);
+    let fade = INK.gamma_multiply(1.0 - t);
+    if t < 0.5 {
+        painter.add(egui::Shape::convex_polygon(
+            blob(centre, radius * (1.0 - 2.0 * t), seed, 0),
+            INK,
+            Stroke::NONE,
+        ));
+    }
+    painter.circle_stroke(
+        centre,
+        radius * (1.0 + 0.9 * e),
+        Stroke::new(2.5 * (1.0 - t), fade),
+    );
+    for k in 0..5 {
+        let angle = (k as f32 + 0.5 * noise(seed, k, 7)) / 5.0 * TAU;
+        let at = centre + radius * (0.8 + 1.4 * e) * egui::vec2(angle.cos(), angle.sin());
+        let side = 4.0 * (1.0 - t);
+        painter.rect_filled(
+            egui::Rect::from_center_size(at, egui::vec2(side, side)),
+            0.0,
+            fade,
+        );
+    }
 }
 
 #[cfg(test)]
@@ -264,21 +363,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn line_colours_are_distinct_and_readable() {
-        let colours: Vec<Color32> = (0..12).map(line_colour).collect();
-        for (i, a) in colours.iter().enumerate() {
-            // Bright enough to read on the dark backdrop.
-            let luma = 0.2126 * a.r() as f32 + 0.7152 * a.g() as f32 + 0.0722 * a.b() as f32;
-            assert!(luma > 110.0, "line {i} is too dark: {a:?}");
-            for b in &colours[i + 1..] {
-                let distance: i32 = [(a.r(), b.r()), (a.g(), b.g()), (a.b(), b.b())]
-                    .iter()
-                    .map(|&(x, y)| (x as i32 - y as i32).abs())
-                    .sum();
-                assert!(distance > 20, "{a:?} and {b:?} look alike");
+    fn hand_drawn_shapes_stay_close_to_the_true_shape() {
+        let centre = Pos2::new(50.0, 50.0);
+        for frame in 0..theme::BOIL_FRAMES {
+            for point in blob(centre, 14.0, 7, frame) {
+                assert!((point.distance(centre) - 14.0).abs() <= 1.0);
             }
         }
-        assert_eq!(hsl(0.0, 1.0, 0.5), Color32::from_rgb(255, 0, 0));
-        assert_eq!(hsl(240.0, 1.0, 0.5), Color32::from_rgb(0, 0, 255));
+        assert_ne!(blob(centre, 14.0, 7, 0), blob(centre, 14.0, 7, 1));
+        let line = [Pos2::new(0.0, 0.0), Pos2::new(100.0, 0.0)];
+        let drawn = wobbly(&line, false, 1.5, 3, 0);
+        assert_eq!(drawn.first(), line.first());
+        assert_eq!(drawn.last(), line.last());
+        assert!(drawn.len() > 2 && drawn.iter().all(|p| p.y.abs() <= 1.5));
     }
 }

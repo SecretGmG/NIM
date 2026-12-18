@@ -16,8 +16,10 @@ mod gesture;
 mod model;
 mod panel;
 mod presets;
+mod shot;
 mod solver;
 mod studio;
+mod theme;
 mod ui;
 mod view;
 
@@ -43,11 +45,15 @@ fn main() {
             ..default()
         }))
         .add_plugins(EguiPlugin::default())
-        .insert_resource(ClearColor(Color::srgb_u8(12, 17, 27)))
+        .insert_resource(ClearColor(Color::srgb_u8(
+            theme::GROUND.r(),
+            theme::GROUND.g(),
+            theme::GROUND.b(),
+        )))
         .init_resource::<Studio>()
         .init_resource::<Solver>()
         .init_resource::<View>()
-        .add_plugins((background::BackgroundPlugin, ui::UiPlugin))
+        .add_plugins((background::BackgroundPlugin, ui::UiPlugin, shot::ShotPlugin))
         .add_systems(Startup, |mut commands: Commands| {
             commands.spawn(Camera2d);
         })
@@ -68,16 +74,18 @@ fn tick(mut studio: ResMut<Studio>, mut solver: ResMut<Solver>, time: Res<Time>)
     solver.update(studio.demand());
 }
 
-/// Redraws continuously only while something moves on its own; otherwise
-/// waits for input, so an idle studio costs next to nothing.
+/// Redraws continuously only while something moves on its own; the Newton
+/// background alone needs only its own frame rate. Otherwise waits for
+/// input, so an idle studio costs next to nothing. Short board animations
+/// (a pop, a settle) ask egui for the frames they need; the boil of the
+/// outlines just steps whenever a frame is drawn, at least twice a second.
 fn pace(
     mut winit: ResMut<WinitSettings>,
     studio: Res<Studio>,
     solver: Res<Solver>,
     background: Res<Background>,
 ) {
-    let active = *background != Background::Plain
-        || solver.running().is_some()
+    let active = solver.running().is_some()
         || studio.is_bot_turn()
         || studio.notice().is_some()
         || studio.is_hinting();
@@ -85,6 +93,12 @@ fn pace(
         WinitSettings {
             focused_mode: UpdateMode::Continuous,
             unfocused_mode: UpdateMode::reactive(Duration::from_millis(33)),
+        }
+    } else if *background == Background::Newton {
+        let frame = UpdateMode::reactive(Duration::from_secs_f32(1.0 / background::FPS));
+        WinitSettings {
+            focused_mode: frame,
+            unfocused_mode: frame,
         }
     } else {
         WinitSettings {

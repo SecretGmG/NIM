@@ -6,11 +6,13 @@ use bevy_egui::egui::{self, Key, PointerButton};
 use bevy_egui::{EguiContexts, EguiPrimaryContextPass};
 
 use crate::background::Background;
-use crate::canvas::{self, AMBER, INK, MUTED, Marks, RED};
+use crate::canvas::{self, Marks, Motion};
 use crate::gesture::{Button, Gesture, Pointer};
+use crate::model::Player;
 use crate::panel::{self, Panel, Prefs};
 use crate::solver::Solver;
-use crate::studio::{Hint, Hit, Mode, Studio};
+use crate::studio::{Hint, Hit, Mode, Opponent, Studio};
+use crate::theme::{self, GREEN, GROUND, INK, MUTED, PANEL, RED, YELLOW};
 use crate::view::View;
 
 pub struct UiPlugin;
@@ -23,9 +25,12 @@ impl Plugin for UiPlugin {
 
 #[derive(Default)]
 struct UiState {
-    styled: bool,
+    grain: Option<egui::TextureHandle>,
     gesture: Gesture,
     prefs: Prefs,
+    motion: Motion,
+    /// The game moment last shown above the board, and when it began.
+    moment: ((Mode, usize, Option<Player>), f64),
 }
 
 fn frame(
@@ -39,10 +44,15 @@ fn frame(
 ) -> Result {
     let ctx = contexts.ctx_mut()?.clone();
     let state = &mut *state;
-    if !state.styled {
-        panel::theme(&ctx);
-        state.styled = true;
-    }
+    let now = time.elapsed_secs_f64();
+    // Fonts set now are only usable from the next pass, so the first pass
+    // only sets up the look.
+    let Some(grain) = state.grain.as_ref().map(egui::TextureHandle::id) else {
+        theme::apply(&ctx);
+        state.grain = Some(grain_texture(&ctx));
+        ctx.request_repaint();
+        return Ok(());
+    };
     // A click that closes a menu must not also act on the board.
     let popup_open = egui::Popup::is_any_open(&ctx);
     let mut marks = Marks::default();
@@ -57,8 +67,10 @@ fn frame(
     egui::Panel::left("panel")
         .exact_size(panel::WIDTH)
         .resizable(false)
-        .frame(egui::Frame::new().fill(panel::PANEL).inner_margin(16))
+        .frame(egui::Frame::new().fill(PANEL).inner_margin(16))
         .show(&mut root, |ui| {
+            let rect = ui.max_rect().expand(16.0);
+            paint_grain(&ui.painter().with_clip_rect(rect), rect, grain, now);
             Panel {
                 studio: &mut studio,
                 solver: &mut solver,
@@ -94,16 +106,33 @@ fn frame(
                 marks.hint = nodes;
             }
             let painter = ui.painter_at(rect);
+            paint_grain(&painter, rect, grain, now);
+            if state.motion.update(&studio, now) {
+                ctx.request_repaint();
+            }
             canvas::paint(
                 &painter,
                 &studio,
                 &view,
                 &state.gesture,
                 &marks,
+                &state.motion,
                 state.prefs.labels,
-                time.elapsed_secs_f64(),
+                now,
             );
-            overlays(&ctx, &painter, rect, &mut studio);
+            let moment = (
+                studio.mode(),
+                studio.game().history().len(),
+                studio.winner(),
+            );
+            if moment != state.moment.0 {
+                state.moment = (moment, now);
+            }
+            let age = (now - state.moment.1) as f32;
+            if age < ENTRANCE_SECONDS {
+                ctx.request_repaint();
+            }
+            overlays(&ctx, &painter, rect, &mut studio, age);
         });
 
     // Buttons keep keyboard focus after a click, which would swallow
@@ -115,6 +144,41 @@ fn frame(
     }
     Ok(())
 }
+
+/// A tile of film grain: sparse light and dark specks.
+fn grain_texture(ctx: &egui::Context) -> egui::TextureHandle {
+    const SIDE: usize = 96;
+    let pixels = (0..SIDE * SIDE)
+        .map(|i| match canvas::noise(i as u32, 17, 3) {
+            v if v > 0.55 => egui::Color32::from_white_alpha((v * 20.0) as u8),
+            v if v < -0.4 => egui::Color32::from_black_alpha((-v * 60.0) as u8),
+            _ => egui::Color32::TRANSPARENT,
+        })
+        .collect();
+    let options = egui::TextureOptions {
+        magnification: egui::TextureFilter::Nearest,
+        minification: egui::TextureFilter::Nearest,
+        wrap_mode: egui::TextureWrapMode::Repeat,
+        mipmap_mode: None,
+    };
+    ctx.load_texture(
+        "grain",
+        egui::ColorImage::new([SIDE, SIDE], pixels),
+        options,
+    )
+}
+
+/// Tiles the grain over `rect`, shifted with each boil frame so it shimmers
+/// whenever the window redraws.
+fn paint_grain(painter: &egui::Painter, rect: egui::Rect, grain: egui::TextureId, time: f64) {
+    let tile = 96.0 * theme::GRAIN_PIXEL;
+    let shift = theme::boil(time) as f32 * 0.37;
+    let uv = egui::Rect::from_min_size(egui::pos2(shift, shift * 1.7), rect.size() / tile);
+    painter.image(grain, rect, uv, egui::Color32::WHITE);
+}
+
+/// Seconds the turn banner takes to drop in after a move.
+const ENTRANCE_SECONDS: f32 = 0.25;
 
 fn pointer(
     ctx: &egui::Context,
@@ -240,52 +304,92 @@ fn switch(studio: &mut Studio, gesture: &mut Gesture, mode: Mode) {
     }
 }
 
-/// The turn, the result of a game, notices and a line of help.
-fn overlays(ctx: &egui::Context, painter: &egui::Painter, rect: egui::Rect, studio: &mut Studio) {
-    let pill = |pos: egui::Pos2, anchor: egui::Align2, text: &str, colour: egui::Color32| {
-        let galley =
-            painter.layout_no_wrap(text.to_owned(), egui::FontId::proportional(14.0), colour);
-        let size = galley.size() + egui::vec2(24.0, 12.0);
+/// The colour of `player` in turn and result messages.
+fn player_colour(studio: &Studio, player: Player) -> egui::Color32 {
+    if studio.is_bot(player) {
+        MUTED
+    } else {
+        theme::player_colour(player == Player::First)
+    }
+}
+
+/// The turn, the result of a game, notices and a line of help. `age` is the
+/// time since the last move, to let the turn banner drop in.
+fn overlays(
+    ctx: &egui::Context,
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    studio: &mut Studio,
+    age: f32,
+) {
+    let entrance = (age / ENTRANCE_SECONDS).clamp(0.0, 1.0);
+    let drop = egui::vec2(0.0, 16.0 - 10.0 * (1.0 - entrance).powi(2));
+    // A flat tag with a coloured border and a block in front of the text.
+    let tag = |pos: egui::Pos2, anchor: egui::Align2, text: &str, font, colour: egui::Color32| {
+        let galley = painter.layout_no_wrap(text.to_owned(), font, INK);
+        let size = galley.size() + egui::vec2(48.0, 18.0);
         let frame = anchor.anchor_size(pos, size);
-        painter.rect_filled(frame, 14.0, panel::PANEL.gamma_multiply(0.92));
-        painter.galley(frame.center() - galley.size() / 2.0, galley, colour);
+        painter.rect(
+            frame,
+            0.0,
+            PANEL,
+            egui::Stroke::new(2.0, colour),
+            egui::StrokeKind::Inside,
+        );
+        let block = egui::Rect::from_center_size(
+            frame.left_center() + egui::vec2(15.0, 0.0),
+            egui::vec2(8.0, 8.0),
+        );
+        painter.rect_filled(block, 0.0, colour);
+        painter.galley(
+            frame.center() + egui::vec2(8.0, 0.0) - galley.size() / 2.0,
+            galley,
+            INK,
+        );
     };
 
     if studio.mode() == Mode::Play && !studio.board().is_empty() && studio.winner().is_none() {
-        let colour = if studio.is_bot_turn() { MUTED } else { INK };
-        pill(
-            rect.center_top() + egui::vec2(0.0, 16.0),
+        let colour = player_colour(studio, studio.game().to_move());
+        tag(
+            rect.center_top() + drop,
             egui::Align2::CENTER_TOP,
             &studio.turn_text(),
+            theme::display(16.0),
             colour,
         );
     }
 
-    if let Some(mut headline) = studio.winner_text() {
-        if studio.winner().is_some_and(|winner| !studio.is_bot(winner)) {
+    if let Some(winner) = studio.winner() {
+        let mut headline = studio.winner_text().unwrap_or_default();
+        let colour = if studio.opponent == Opponent::Human {
+            YELLOW
+        } else if studio.is_bot(winner) {
+            RED
+        } else {
             headline.push('!');
-        }
+            GREEN
+        };
         egui::Area::new("game_over".into())
             .order(egui::Order::Foreground)
-            .fixed_pos(rect.center_top() + egui::vec2(0.0, 16.0))
+            .fixed_pos(rect.center_top() + drop + egui::vec2(0.0, 8.0))
             .pivot(egui::Align2::CENTER_TOP)
             .show(ctx, |ui| {
-                egui::Frame::popup(ui.style())
-                    .inner_margin(16)
-                    .corner_radius(10)
+                egui::Frame::new()
+                    .fill(GROUND)
+                    .stroke(egui::Stroke::new(3.0, colour))
+                    .inner_margin(egui::Margin::symmetric(28, 18))
                     .show(ui, |ui| {
                         ui.vertical_centered(|ui| {
                             ui.label(
                                 egui::RichText::new(headline)
-                                    .size(22.0)
-                                    .strong()
-                                    .color(AMBER),
+                                    .font(theme::display(32.0))
+                                    .color(colour),
                             );
                             ui.label(
                                 egui::RichText::new("Whoever takes the last node wins.")
                                     .color(MUTED),
                             );
-                            ui.add_space(6.0);
+                            ui.add_space(8.0);
                             ui.horizontal(|ui| {
                                 if ui.button("New game").on_hover_text("N").clicked() {
                                     studio.new_game();
@@ -303,11 +407,12 @@ fn overlays(ctx: &egui::Context, painter: &egui::Painter, rect: egui::Rect, stud
     }
 
     if let Some(notice) = studio.notice() {
-        let colour = if notice.error { RED } else { INK };
-        pill(
+        let colour = if notice.error { RED } else { MUTED };
+        tag(
             rect.center_bottom() - egui::vec2(0.0, 40.0),
             egui::Align2::CENTER_BOTTOM,
             &notice.text,
+            egui::FontId::proportional(14.0),
             colour,
         );
     }
@@ -327,6 +432,6 @@ fn overlays(ctx: &egui::Context, painter: &egui::Painter, rect: egui::Rect, stud
         egui::Align2::LEFT_BOTTOM,
         help,
         egui::FontId::proportional(12.5),
-        MUTED.gamma_multiply(0.85),
+        MUTED,
     );
 }
