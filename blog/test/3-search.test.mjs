@@ -53,22 +53,43 @@ test('the bound pieces: every value below the dot count is reached', () => {
   }
 });
 
-test('the bound pieces were settled by the bound in the trace', () => {
+test('the bound pieces were settled by the bound in the search', () => {
   for (const [board, nodes] of [[nim.Board.rect(3, 3), [5, 6, 7, 8]], [nim.Board.rect(3, 4), [1, 5, 8, 9, 10, 11]]]) {
     const trace = nim.trace(board, false);
-    const index = trace.pieces.findIndex((p) => String(Array.from(p.nodes)) === String(nodes));
-    assert.ok(index >= 0);
-    assert.ok(trace.lines.some((l) => l.piece === index && l.candidate && l.learned === nodes.length));
+    // Some question about a piece of that shape and value ended with a no
+    // that left the bound as the only candidate.
+    const settled = trace.nodes.some((n) => n.kind === 'question' && n.candidate && n.nimber === nodes.length
+      && n.nodes.length === nodes.length
+      && nim.nimber(nim.keepOnly(board, Array.from(n.nodes))) === nodes.length);
+    assert.ok(settled);
+    trace.free();
   }
 });
 
-test('stepper traces are small and complete', () => {
+test('the figure\'s searches are short and agree with the solver', () => {
   for (const board of [nim.Board.rect(2, 3), nim.Board.triangle(3), nim.Board.rect(3, 3)]) {
     for (const zero of [false, true]) {
       const trace = nim.trace(board, zero);
-      assert.ok(trace.steps < 200);
+      const work = nim.solverWork(board, zero);
+      assert.ok(trace.questions <= 40, `${trace.questions} questions`);
+      assert.equal(trace.nimber, work.nimber);
+      assert.equal(trace.searched, work.searched);
+      assert.equal(trace.expanded, work.expanded);
       assert.equal(trace.nimber === 0, nim.nimber(board) === 0);
       if (!zero) assert.equal(trace.nimber, nim.nimber(board));
+      trace.free();
     }
   }
+});
+
+test('the 3×3 grid shows the early stops the text names', () => {
+  const trace = nim.trace(nim.Board.rect(3, 3), false);
+  const nodes = trace.nodes;
+  // A question answered from the cache, the bound leaving one candidate, a
+  // move that leaves a mirrored piece, and a witness.
+  assert.ok(nodes.some((n) => n.kind === 'question' && (n.how === 'cache' || n.how === 'excluded')));
+  assert.ok(nodes.some((n) => n.kind === 'question' && n.candidate));
+  assert.ok(nodes.some((n) => n.kind === 'move' && n.how === 'mirror'));
+  assert.ok(nodes.some((n) => n.kind === 'question' && n.how === 'witness'));
+  trace.free();
 });

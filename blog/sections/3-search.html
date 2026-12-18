@@ -25,7 +25,7 @@
 
   <figure class="fig" id="fig-search-trace">
     <div data-figure="trace"></div>
-    <figcaption>All questions the solver asks on a small board, in order, starting from an empty cache. A question is asked on behalf of the less indented question above it. Letters name pieces, the piece of the current question is drawn next to the list, and a letter that appears a second time is answered from the cache. The run shown is a simplified one on a single thread, produced by a small copy of the search, and tests check that it does the same work as the real solver.</figcaption>
+    <figcaption>The solver's own search on a small board, one step at a time, starting from an empty cache. Each question about a piece is drawn under the move it was asked for, and finished branches are folded away. The label on each answer says how it was found: by a witness move, from the cache, or by one of the certificates described further down, the bound and the mirror.</figcaption>
   </figure>
 
   <p>Asking questions instead of computing values saves a large part of the work. Computing every value means listing the moves of every piece that can occur, while the questions list the moves of far fewer pieces. The question \( Q(P, 0) \) is cheaper still, and it is the only one the bot needs, because a winning move is a move to a position of nimber <span class="nimber">∗0</span> and finding one requires no exact nimber.</p>
@@ -52,7 +52,7 @@
     <li><strong>Small pieces first.</strong> Moves are tried in the order of the largest piece they leave, starting with the smallest, because those are the quickest to answer.</li>
     <li><strong>Moves up to symmetry.</strong> Moves that a symmetry of the piece maps onto each other lead to the same piece, so only one of them is listed.</li>
   </ul>
-  <p>The desktop solver asks these questions on several threads at once. The first move of a question is searched alone and the remaining ones in parallel, and all threads stop as soon as one of them finds a witness. This page uses a single thread.</p>
+  <p>Outside the browser the solver asks these questions on several threads at once. The first move of a question is searched alone and the remaining ones in parallel, and all threads stop as soon as one of them finds a witness.</p>
   <p>All of this depends on the cache recognising a piece it has seen before, even when the piece is turned around or its dots are numbered differently. <a href="#canon">The next section</a> is about how that is done.</p>
 
   <script type="module" src="js/3-search.js"></script>

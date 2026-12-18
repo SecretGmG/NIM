@@ -2,7 +2,7 @@
   <h2><span class="tile">4</span> Same game, different drawing</h2>
 
   <p>The cache of <a href="#search">the last section</a> is only useful if the solver recognises a piece when it meets it again, and pieces come back in disguise. The same arrangement of dots and lines turns up on other dots of the board, turned around, mirrored, or with its dots numbered in another order.</p>
-  <p>The numbers involved are large. A 4×4 grid can be left in 65,536 ways, and these positions contain 55,829 different pieces with more than one line, if two pieces count as different whenever they use different dots. The solver treats them as 153 pieces.</p>
+  <p>The numbers involved are large. A 4×4 grid can be left in 65,536 ways, and these positions contain 55,829 different pieces with more than one line, if two pieces count as different whenever they use different dots. The solver treats them as 153 pieces. On a triangle with five dots on each side, which is not a grid, 31,708 pieces come down to 2,593.</p>
   <p>What makes two pieces the same game is easy to state. A piece consists of a set of dots and a set of lines, each line being a set of dots. Two pieces are the same game if there is a one-to-one renaming \( \varphi \) of the dots of the first piece to the dots of the second that turns lines into lines, so that \( \varphi(L) \) is a line of the second piece exactly when \( L \) is a line of the first. Such a renaming is called an <em>isomorphism</em>, and any game played on one piece can be replayed move for move on the other. What the solver needs is a <em>normal form</em>, a way of writing a piece down that gives the same result for two pieces exactly when they are isomorphic. The nimber of a piece is then stored under a short <em>fingerprint</em> of its normal form.</p>
 
   <figure class="fig" id="fig-canon-shuffle">
@@ -51,7 +51,7 @@
 
   <h3>A shortcut for grids</h3>
   <p>Boards made of rows and columns get a cheaper treatment, which is also what nim-light, the terminal version of the game in this repository, runs on. When every dot lies on one row and one column, a piece is a table of 0s and 1s with a 1 wherever there is a dot. The engine stores the table as a bit matrix, so that a move and the splitting into pieces take a few bit operations, and it obtains a normal form by sorting the rows and the columns repeatedly until nothing moves, doing the same for the table flipped over its diagonal, and keeping the smaller of the two results.</p>
-  <p>This is much faster than the general labelling, but it is not exact. Equal tables are always the same game, so the solver never returns a wrong nimber because of it. The same game can however end in two different tables, and the smallest piece for which this happens has seven dots. On the 4×4 grid, the 153 pieces the solver distinguishes are 149 different games, which means that a few pieces are solved twice. The time saved on every other piece outweighs that by far.</p>
+  <p>This is much faster than the general labelling, but it is not exact. Equal tables are always the same game, so the solver never returns a wrong nimber because of it. The same game can however end in two different tables, and the smallest piece for which this happens has seven dots. Of the 153 pieces the solver distinguishes on the 4×4 grid, as counted at the start of this section, only 149 are different games, which means that a few pieces are solved twice. The time saved on every other piece outweighs that by far.</p>
 
   <script type="module" src="js/4-canon.js"></script>
 </section>

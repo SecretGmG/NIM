@@ -40,14 +40,16 @@
 
   <p>When all of these tests pass, the solver searches by backtracking. It takes the first class that has no partner yet and tries the possible partners in turn, which are the classes of the same colour that have no partner yet and share no line with it. After each choice it checks the lines through the two classes. Two classes on a common line must have partners on a common line, and once all classes of a line have partners, those partners must form a line. When a check fails, the next candidate is tried, and when no candidates remain, the previous choice is undone. The search gives up after 4,096 attempts. Giving up is harmless, because failing to find a pairing only means that the moves of the piece are searched as usual.</p>
 
-  <figure class="fig" id="fig-finder">
-    <div data-figure="finder"></div>
-    <figcaption>The solver's checks on a few boards. Each board shows either the pairing that was found or the first test that ruled a pairing out. The colours and letters are the colour classes of section 4.</figcaption>
-  </figure>
-
   <figure class="fig" id="fig-steps">
     <div data-figure="steps"></div>
-    <figcaption>The search on a hexagon, one step at a time. All six dots receive the same colour, so only the lines restrict the choice. The letters give the order in which the search visits the dots.</figcaption>
+    <figcaption>The backtracking search on a hexagon, one step at a time. All six dots receive the same colour, so only the lines restrict the choice. The letters give the order in which the search visits the dots.</figcaption>
+  </figure>
+
+  <p>The figure below runs the whole procedure, tests and search, on a few boards.</p>
+
+  <figure class="fig" id="fig-finder">
+    <div data-figure="finder"></div>
+    <figcaption>Each board shows either the pairing the solver found or the first test that ruled a pairing out. The colours and letters are the colour classes of section 4.</figcaption>
   </figure>
 
   <h3>Only one direction</h3>
@@ -56,7 +58,7 @@
 
   <p>Where a pairing exists, the saving is large. As described in <a href="#search">section 3</a>, the solver checks every piece for a pairing before it lists the moves of the piece, and in the top three levels of the search it checks all moves for one that leaves a piece with a pairing before it searches any of them. Asked whether the 4×7 grid is lost for the player to move, the solver lists the moves of the grid once, finds that taking a column leaves a 4×6 grid with a pairing, and is done. Computing the exact nimber of the same grid, which is <span class="nimber">∗1</span>, takes 12,319 questions. The 8×8 grid with its 64 dots is settled by a pairing before a single move is tried.</p>
 
-  <p>The code for everything described here is at <a href="https://github.com/SecretGmG/NIM">github.com/SecretGmG/NIM</a>. The repository contains the engine, a desktop app for drawing and analysing boards, and a version of the game for the terminal. The <a href="play.html">playground</a> runs the same engine in the browser on boards you draw yourself.</p>
+  <p>The code for everything described here is at <a href="https://github.com/SecretGmG/NIM">github.com/SecretGmG/NIM</a>. <a href="play.html">NIM Studio</a> runs the same engine on boards you draw yourself.</p>
 
   <script type="module" src="js/5-symmetry.js"></script>
 </section>

@@ -206,3 +206,7 @@
 @media (prefers-reduced-motion: reduce) {
   #canon #fig-canon-twins .board .node { transition: none; }
 }
+
+/* The step texts of this section are whole explanations, so they read as
+   body text and not as a one-line status. */
+#canon .status { font-weight: 400; }

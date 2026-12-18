@@ -522,5 +522,10 @@ mod tests {
         assert_eq!(count.pieces, 55_829);
         assert_eq!(count.parts, 153);
         assert_eq!(count.games, 149);
+        let count = count_forms(&Builder::triangle(5).build());
+        assert_eq!(count.positions, 32_768);
+        assert_eq!(count.pieces, 31_708);
+        assert_eq!(count.parts, 2_593);
+        assert_eq!(count.games, 2_593);
     }
 }

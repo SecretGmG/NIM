@@ -8,15 +8,16 @@
 //!   computed (the mex rule over the engine's own pieces and options);
 //! * [`solver_work`]: the real evaluator, on a fresh cache.
 //!
-//! [`trace`] reruns the evaluator's search on a tiny board and records every
-//! question it asks. It is a single-threaded copy of the steps of
-//! `impartial::search`, built from the engine's own pieces
-//! ([`Position::parts`], [`Part`]'s [`Component`] methods); its tests check
-//! that it reaches the same nimbers with the same work as the real one.
+//! [`trace`] watches the evaluator's own search ([`impartial::Watch`]) on a
+//! small board and records every step as a tree of questions, the moves tried
+//! for them and the questions those moves lead to, with every piece placed on
+//! the board so the figure can draw it.
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Mutex,
+};
 
-use std::collections::{HashMap, HashSet};
-
-use impartial::Component;
+use impartial::{Component, Instant, Watch};
 use taking_game::{Evaluator, Fingerprint, Nodes, Part, Position, nodes_iter, weighted_parts};
 use wasm_bindgen::prelude::*;
 
@@ -198,697 +199,598 @@ pub fn keep_only(board: &Board, nodes: Vec<u32>) -> Result<Board, JsError> {
 }
 
 // ---------------------------------------------------------------------------
-// The search, one question at a time
+// The search, step by step
 
-/// What a line of the trace asks.
+/// What a step of a [`Trace`] is.
 #[wasm_bindgen]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Ask {
-    /// "What is the nimber of the board?" (or "Is the board ∗0?": `target`).
+pub enum Kind {
+    /// The whole board: "what is its nimber?" or "is it ∗0?".
     Board = "board",
-    /// "What is the nimber of this piece?"
-    Value = "value",
-    /// "Is this piece ∗target?"
-    Is = "is",
-    /// "Can a move from this piece reach ∗target?"
+    /// "Is g(P) = target?", or "what is g(P)?" when `target` is -1.
+    Question = "question",
+    /// "Does some move from the piece reach ∗target?"
     Reach = "reach",
-    /// "Does this move reach ∗target?": the option is `pieces` plus `heap`.
+    /// One move tried for a [`Kind::Reach`].
     Move = "move",
 }
 
-/// How a question was answered.
+/// How a step was answered.
 #[wasm_bindgen]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum How {
-    /// A single line: a Nim heap, whose nimber is its size.
-    Heap = "heap",
-    /// The cache knew: the nimber, or that it is not the target.
-    Cache = "cache",
-    /// The target is above the bound (a piece of n dots is at most ∗n), or
-    /// a move cannot reach the bound itself.
-    Bound = "bound",
-    /// A mirror strategy proves ∗0.
-    Mirror = "mirror",
-    /// A move to positions already solved reaches the target.
-    Listed = "listed",
-    /// Asked of the options, below.
+    /// By the steps below it (the board, a reach or move that was searched).
     Search = "search",
-    /// Ruled out earlier for this piece.
-    Ruled = "ruled",
+    /// A question about a single line: a heap, whose nimber is its size.
+    Heap = "heap",
+    /// A question: the cache held the nimber. A move: every piece it
+    /// leaves was known, so nothing was asked.
+    Cache = "cache",
+    /// The value was ruled out for this piece by an earlier question.
+    Excluded = "excluded",
+    /// A question: the target is above the number of dots. A reach: no move
+    /// can reach the number of dots itself.
+    Bound = "bound",
+    /// A question: the piece has a mirror strategy, so it is ∗0. A move: it
+    /// leaves such a piece (beside pieces whose nimbers cancel).
+    Mirror = "mirror",
+    /// A question: a move reaches the target, so the answer is no.
+    Witness = "witness",
+    /// A question: no move reaches its nimber, and every smaller value is
+    /// reached.
+    Exhausted = "exhausted",
+    /// A question: every value below the limit is reached (the number of
+    /// dots, or the target, which no move can reach), so that is the nimber.
+    Limit = "limit",
+    /// A reach: a move whose result was already known reaches the value.
+    Known = "known",
 }
 
-/// One question of a [`Trace`].
+/// One step of a [`Trace`]: a node of the tree of questions.
 #[wasm_bindgen(getter_with_clone)]
 #[derive(Clone, Debug)]
-pub struct TraceLine {
-    pub ask: Ask,
-    /// Nesting: 0 for the board, one more per question asked on its behalf.
+pub struct TraceNode {
+    pub kind: Kind,
+    /// The node it is asked on behalf of, or -1 for the board.
+    pub parent: i32,
     pub depth: u32,
-    /// The piece asked about ([`Trace::pieces`] index), or -1.
-    pub piece: i32,
-    /// For [`Ask::Move`]: the pieces of the option still to be solved.
-    pub pieces: Vec<u32>,
-    /// For [`Ask::Move`]: the XOR of the option's parts already known.
-    pub heap: u32,
-    /// The value asked about, or -1 for [`Ask::Value`] and [`Ask::Board`].
-    pub target: i32,
-    /// The answer: a nimber for value questions, 1 (yes) or 0 (no) for the
-    /// others.
-    pub answer: u32,
-    pub how: How,
-    /// The piece's nimber if this question settled it on the way, or -1:
-    /// "no, it is ∗2", or "only ∗3 is left".
-    pub learned: i32,
-    /// With `learned`: whether the bound and the values ruled out left a
-    /// single candidate.
-    pub candidate: bool,
-    /// The step at which the question is asked and at which it is answered.
+    /// The step at which it is asked and at which it is answered (equal
+    /// when it is answered at once).
     pub opened: u32,
     pub closed: u32,
+    /// The dots of the piece (labels of the board): the piece asked about,
+    /// or the piece a move is made in. All dots for the board.
+    pub nodes: Vec<u32>,
+    /// For a question: equal pieces share this number.
+    pub piece: i32,
+    /// The value asked about, or -1 ("what is the nimber?").
+    pub target: i32,
+    /// A nimber for questions without a target and for the board, else 1
+    /// (yes) or 0 (no).
+    pub answer: i32,
+    pub how: How,
+    /// For a question: the nimber, once it is known (also after a no), or -1.
+    pub nimber: i32,
+    /// For a question answered no: the values ruled out left only `nimber`.
+    pub candidate: bool,
+    /// For a question: its moves were listed (counted as expanded), at step
+    /// `listed_at`.
+    pub listed: bool,
+    pub listed_at: i32,
+    /// For a question: its moves were kept from an earlier question.
+    pub kept: bool,
+    /// For a move: the dots taken.
+    pub take: Vec<u32>,
+    /// For a move: the pieces it leaves, their dots one after another,
+    /// `rest_sizes` dots each.
+    pub rest: Vec<u32>,
+    pub rest_sizes: Vec<u32>,
+    /// For each piece left: "heap" (a line), "cache" (its nimber was
+    /// known), "open" (it is asked about below) or "pair" (it cancels with
+    /// an equal piece).
+    pub rest_how: Vec<String>,
+    /// For each piece left: its nimber if known, or -1.
+    pub rest_value: Vec<i32>,
 }
 
-/// The questions of one search, in the order they were asked.
+/// The steps of one search, as a tree in the order the nodes are asked.
 #[wasm_bindgen(getter_with_clone)]
 #[derive(Clone, Debug)]
 pub struct Trace {
-    pub lines: Vec<TraceLine>,
-    /// The dots of each piece on the traced board (labels), or empty if the
-    /// piece is not a part of any position of that board as given.
-    pub pieces: Vec<PieceInfo>,
-    /// How many steps: every line opens and closes at a step.
+    pub nodes: Vec<TraceNode>,
+    /// How many steps: every node opens at one, and closes at a later one
+    /// unless it was answered at once.
     pub steps: u32,
     pub nimber: u32,
-    /// The same counters as [`SolverWork`].
-    pub expanded: u32,
+    /// Questions asked, and the evaluator's own counters for the run.
+    pub questions: u32,
     pub searched: u32,
+    pub expanded: u32,
     pub symmetric: u32,
 }
 
-/// A piece met in a [`Trace`].
-#[wasm_bindgen(getter_with_clone)]
-#[derive(Clone, Debug)]
-pub struct PieceInfo {
-    /// Its dots, as labels of the traced board, if found there.
-    pub nodes: Vec<u32>,
-    /// Its lines over `0..dots`, for drawing it when `nodes` is empty.
-    pub lines: Vec<String>,
-    pub dots: u32,
-    /// Its nimber.
-    pub nimber: u32,
-}
-
-/// Records the questions the evaluator asks to find the nimber of `board`
-/// (or, with `zero`, to decide whether it is ∗0), on one thread and from an
-/// empty cache. Tiny boards only: the log has a line per question.
+/// Records the search the evaluator runs to find the nimber of `board` (or,
+/// with `zero`, to decide whether it is ∗0), on one thread and from an empty
+/// cache. Small boards only: the trace has a node per step.
 #[wasm_bindgen]
 pub fn trace(board: &Board, zero: bool) -> Trace {
-    let mut teacher = Teacher::default();
-    let nimber = teacher.board(&board.position().parts(), zero);
-    let pieces = teacher.pieces(board.position());
+    let evaluator = Evaluator::with_threads(1);
+    let position = board.position();
+    let parts = position.parts();
+    let recorder = Recorder::new(&evaluator, position, &parts, zero);
+    let nimber = if zero {
+        usize::from(!evaluator.watch_has_nimber(&parts, 0, &recorder))
+    } else {
+        evaluator.watch_nimber(&parts, &recorder)
+    };
+    let mut state = recorder.state.into_inner().expect("not poisoned");
+    state.nodes[0].answer = if zero {
+        i32::from(nimber == 0)
+    } else {
+        nimber as i32
+    };
+    state.clock += 1;
+    let root = &mut state.nodes[0];
+    root.closed = state.clock;
+    let stats = evaluator.stats();
     Trace {
-        steps: teacher.clock,
-        lines: teacher.lines,
-        pieces,
+        steps: state.clock + 1,
+        questions: state
+            .nodes
+            .iter()
+            .filter(|n| n.kind == Kind::Question)
+            .count() as u32,
+        nodes: state.nodes,
         nimber: nimber as u32,
-        expanded: teacher.expanded,
-        searched: teacher.searched,
-        symmetric: teacher.symmetric,
+        searched: stats.searched as u32,
+        expanded: stats.expanded as u32,
+        symmetric: stats.symmetric as u32,
     }
 }
 
-/// Values below this can be ruled out (as in the evaluator's cache).
-const EXCLUDABLE: usize = 63;
-/// Option lists longer than this are not kept (as in the evaluator).
-const KEPT_OPTIONS: usize = 64;
-/// Levels that look for a mirror strategy among all options first.
-const LOOKAHEAD: usize = 3;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Known {
-    Nimber(usize),
-    Excluded(u64),
+/// A piece left on the board where the search may ask about it.
+struct Slot {
+    key: Fingerprint,
+    nodes: Nodes,
+    heap: bool,
+    used: bool,
 }
 
-impl Known {
-    fn is(self, value: usize) -> Option<bool> {
-        match self {
-            Known::Nimber(nimber) => Some(nimber == value),
-            Known::Excluded(mask) => {
-                (value < EXCLUDABLE && mask >> value & 1 == 1).then_some(false)
-            }
-        }
-    }
+/// What a move leaves: its slots, and how the figure shows each.
+struct Placed {
+    take: Nodes,
+    slots: Vec<Slot>,
+    how: Vec<&'static str>,
+    values: Vec<i32>,
 }
 
-/// The options of a piece: nimbers of those already known (a bit mask) and
-/// the others, lightest first.
-#[derive(Clone)]
-struct Options {
-    reachable: u64,
-    open: Vec<Vec<Part>>,
-}
-
-fn bit(value: usize) -> u64 {
-    if value < 64 { 1 << value } else { 0 }
-}
-
-/// The teaching search: the evaluator's steps with a log.
-#[derive(Default)]
-struct Teacher {
-    cache: HashMap<Fingerprint, Known>,
-    invariants: HashSet<u64>,
-    kept: HashMap<Fingerprint, Options>,
-    lines: Vec<TraceLine>,
+struct State {
+    nodes: Vec<TraceNode>,
+    /// The nodes still open, innermost last.
+    stack: Vec<usize>,
+    /// Per node: the part of a question, and the slots of a move or the
+    /// board.
+    parts: Vec<Option<Part>>,
+    slots: Vec<Vec<Slot>>,
     clock: u32,
-    depth: u32,
-    found: Vec<Part>,
-    index: HashMap<Fingerprint, usize>,
-    expanded: u32,
-    searched: u32,
-    symmetric: u32,
+    pieces: HashMap<Fingerprint, i32>,
 }
 
-impl Teacher {
-    // ---- the log ----
+/// Watches the evaluator's search and builds the tree of a [`Trace`].
+struct Recorder<'a> {
+    evaluator: &'a Evaluator,
+    board: &'a Position,
+    state: Mutex<State>,
+}
 
-    fn piece(&mut self, part: &Part) -> i32 {
-        let key = part.key();
-        let next = self.found.len();
-        let i = *self.index.entry(key).or_insert(next);
-        if i == next {
-            self.found.push(part.clone());
-        }
-        i as i32
-    }
+/// The key of a piece in its general normal form: the same piece can come
+/// as a grid from one position and in the general form from another.
+fn general(part: &Part) -> Fingerprint {
+    weighted_parts(part.classes())[0].key()
+}
 
-    /// Opens a line and nests what follows under it.
-    fn open(&mut self, ask: Ask, piece: i32, target: Option<usize>) -> usize {
-        self.lines.push(TraceLine {
-            ask,
-            depth: self.depth,
-            piece,
-            pieces: Vec::new(),
-            heap: 0,
-            target: target.map_or(-1, |t| t as i32),
-            answer: 0,
-            how: How::Search,
-            learned: -1,
-            candidate: false,
-            opened: self.clock,
-            closed: self.clock,
+/// The connected pieces of a position, as sets of dots.
+fn components(position: &Position) -> Vec<Nodes> {
+    let mut found: Vec<Nodes> = Vec::new();
+    for &line in position.lines() {
+        let mut joined = line;
+        found.retain(|&c| {
+            let touches = c & joined != 0;
+            if touches {
+                joined |= c;
+            }
+            !touches
         });
-        self.clock += 1;
-        self.depth += 1;
-        self.lines.len() - 1
+        found.push(joined);
+    }
+    found.sort_unstable_by_key(|&c| c.trailing_zeros());
+    found
+}
+
+fn sorted_keys(parts: &[Part]) -> Vec<Fingerprint> {
+    let mut keys: Vec<Fingerprint> = parts.iter().map(general).collect();
+    keys.sort_unstable();
+    keys
+}
+
+impl<'a> Recorder<'a> {
+    fn new(evaluator: &'a Evaluator, board: &'a Position, parts: &[Part], zero: bool) -> Self {
+        let recorder = Self {
+            evaluator,
+            board,
+            state: Mutex::new(State {
+                nodes: Vec::new(),
+                stack: Vec::new(),
+                parts: Vec::new(),
+                slots: Vec::new(),
+                clock: 0,
+                pieces: HashMap::new(),
+            }),
+        };
+        let placed = recorder.split(board, parts);
+        let mut state = recorder.lock();
+        let root = state.open(Kind::Board, board.nodes(), true);
+        state.nodes[root].target = if zero { 0 } else { -1 };
+        state.slots[root] = placed.slots;
+        drop(state);
+        recorder
     }
 
-    fn close(&mut self, line: usize, answer: usize, how: How) {
-        self.depth -= 1;
-        let l = &mut self.lines[line];
-        l.answer = answer as u32;
-        l.how = how;
-        // Answered at once: no separate step.
-        if l.opened + 1 == self.clock && how != How::Search {
-            l.closed = l.opened;
-        } else {
-            l.closed = self.clock;
+    fn lock(&self) -> std::sync::MutexGuard<'_, State> {
+        self.state.lock().expect("not poisoned")
+    }
+
+    /// The position of the board with only the dots `nodes` left.
+    fn within(&self, nodes: Nodes) -> Position {
+        self.board.play(self.board.nodes() & !nodes)
+    }
+
+    /// The pieces of `position`, matched with `parts` (its parts as the
+    /// engine sees them: lines merged into one heap, equal pairs cancelled).
+    fn split(&self, position: &Position, parts: &[Part]) -> Placed {
+        let mut wanted: Vec<(Fingerprint, &Part)> = parts
+            .iter()
+            .filter(|p| p.known_nimber().is_none())
+            .map(|p| (general(p), p))
+            .collect();
+        let mut placed = Placed {
+            take: 0,
+            slots: Vec::new(),
+            how: Vec::new(),
+            values: Vec::new(),
+        };
+        for nodes in components(position) {
+            let alone = position.play(position.nodes() & !nodes);
+            let part = &alone.parts()[0];
+            let key = general(part);
+            let (how, value) = if let Some(size) = part.known_nimber() {
+                ("heap", size as i32)
+            } else if let Some(i) = wanted.iter().position(|&(k, _)| k == key) {
+                let (_, engine) = wanted.swap_remove(i);
+                match self.evaluator.cached_nimber(std::slice::from_ref(engine)) {
+                    Some(nimber) => ("cache", nimber as i32),
+                    None => ("open", -1),
+                }
+            } else {
+                ("pair", -1)
+            };
+            placed.slots.push(Slot {
+                key,
+                nodes,
+                heap: part.known_nimber().is_some(),
+                used: false,
+            });
+            placed.how.push(how);
+            placed.values.push(value);
+        }
+        placed
+    }
+
+    /// The move from the piece on `nodes` that leaves `option`, and what it
+    /// leaves.
+    fn place(&self, nodes: Nodes, option: &[Part]) -> Option<Placed> {
+        let position = self.within(nodes);
+        let wanted = sorted_keys(option);
+        position.moves().into_iter().find_map(|take| {
+            let after = position.play(take);
+            (sorted_keys(&after.parts()) == wanted).then(|| Placed {
+                take,
+                ..self.split(&after, option)
+            })
+        })
+    }
+
+    /// An option of `part` whose nimber is known to be `target`.
+    fn known_option(&self, part: &Part, target: usize) -> Vec<Part> {
+        part.options()
+            .into_iter()
+            .find(|option| self.evaluator.cached_nimber(option) == Some(target))
+            .expect("an option has the value")
+    }
+
+    /// Adds a move node under the innermost open node, placed in the piece
+    /// of the innermost open question.
+    fn add_move(&self, state: &mut State, option: &[Part], how: How, tick: bool) -> usize {
+        let question = state.question();
+        let within = state.nodes[question]
+            .nodes
+            .iter()
+            .fold(0 as Nodes, |s, &n| s | (1 as Nodes) << n);
+        let placed = self
+            .place(within, option)
+            .expect("the move is found on the board");
+        let target = state.nodes[*state.stack.last().expect("open")].target;
+        let node = state.open(Kind::Move, within, tick);
+        let n = &mut state.nodes[node];
+        n.target = target;
+        n.how = how;
+        n.take = to_labels(placed.take);
+        for slot in &placed.slots {
+            n.rest.extend(to_labels(slot.nodes));
+            n.rest_sizes.push(slot.nodes.count_ones());
+        }
+        n.rest_how = placed.how.iter().map(|s| s.to_string()).collect();
+        n.rest_value = placed.values;
+        state.slots[node] = placed.slots;
+        node
+    }
+
+    /// A reach answered at once, with a move of known value reaching it.
+    fn known_reach(&self, value: usize, option: &[Part]) {
+        let mut state = self.lock();
+        let reach = state.open(Kind::Reach, 0, true);
+        state.nodes[reach].target = value as i32;
+        state.nodes[reach].nodes = state.nodes[state.question()].nodes.clone();
+        let mv = self.add_move(&mut state, option, How::Cache, false);
+        state.nodes[mv].answer = 1;
+        state.close(mv, 1, How::Cache);
+        state.close(reach, 1, How::Known);
+    }
+
+    fn reach_note(&self, value: usize, answer: i32, how: How) {
+        let mut state = self.lock();
+        let reach = state.open(Kind::Reach, 0, true);
+        state.nodes[reach].target = value as i32;
+        state.nodes[reach].nodes = state.nodes[state.question()].nodes.clone();
+        state.close(reach, answer, how);
+    }
+}
+
+impl State {
+    /// Opens a node under the innermost open one; with `tick`, at a step of
+    /// its own.
+    fn open(&mut self, kind: Kind, nodes: Nodes, tick: bool) -> usize {
+        let parent = self.stack.last().copied();
+        if tick && !self.nodes.is_empty() {
             self.clock += 1;
         }
+        self.nodes.push(TraceNode {
+            kind,
+            parent: parent.map_or(-1, |p| p as i32),
+            depth: parent.map_or(0, |p| self.nodes[p].depth + 1),
+            opened: self.clock,
+            closed: self.clock,
+            nodes: to_labels(nodes),
+            piece: -1,
+            target: -1,
+            answer: 0,
+            how: How::Search,
+            nimber: -1,
+            candidate: false,
+            listed: false,
+            listed_at: -1,
+            kept: false,
+            take: Vec::new(),
+            rest: Vec::new(),
+            rest_sizes: Vec::new(),
+            rest_how: Vec::new(),
+            rest_value: Vec::new(),
+        });
+        self.parts.push(None);
+        self.slots.push(Vec::new());
+        let node = self.nodes.len() - 1;
+        self.stack.push(node);
+        node
     }
 
-    /// A question answered at once.
-    fn note(&mut self, ask: Ask, piece: i32, target: Option<usize>, answer: usize, how: How) {
-        let line = self.open(ask, piece, target);
-        self.close(line, answer, how);
+    /// Closes the innermost open node `node`: at a step of its own, unless
+    /// nothing happened since it was opened.
+    fn close(&mut self, node: usize, answer: i32, how: How) {
+        assert_eq!(self.stack.pop(), Some(node), "steps nest");
+        // Answered at once: no step of its own.
+        if self.clock != self.nodes[node].opened {
+            self.clock += 1;
+        }
+        let n = &mut self.nodes[node];
+        n.answer = answer;
+        n.how = how;
+        n.closed = self.clock;
     }
 
-    // ---- the cache ----
-
-    fn quick(&self, part: &Part) -> Option<usize> {
-        part.known_nimber()
-            .or_else(|| match self.cache.get(&part.key()) {
-                Some(&Known::Nimber(n)) => Some(n),
-                _ => None,
-            })
-    }
-
-    fn value(&self, parts: &[Part]) -> Option<usize> {
-        parts
+    /// The innermost open question (or the board).
+    fn question(&self) -> usize {
+        *self
+            .stack
             .iter()
-            .try_fold(0, |n, part| Some(n ^ self.quick(part)?))
+            .rev()
+            .find(|&&i| matches!(self.nodes[i].kind, Kind::Question | Kind::Board))
+            .expect("a question is open")
     }
 
-    fn publish(&mut self, part: &Part, nimber: usize) {
-        self.cache.insert(part.key(), Known::Nimber(nimber));
-        if let Some(invariant) = part.invariant() {
-            self.invariants.insert(invariant);
-        }
+    fn top(&self) -> usize {
+        *self.stack.last().expect("a node is open")
     }
+}
 
-    fn exclude(&mut self, key: Fingerprint, mask: u64) -> u64 {
-        let mask = mask & ((1 << EXCLUDABLE) - 1);
-        if mask == 0 {
-            return 0;
-        }
-        match self.cache.entry(key).or_insert(Known::Excluded(0)) {
-            Known::Nimber(_) => 0,
-            Known::Excluded(old) => {
-                *old |= mask;
-                *old
-            }
-        }
-    }
-
-    // ---- the search (impartial::search, one thread) ----
-
-    fn board(&mut self, parts: &[Part], zero: bool) -> usize {
-        let line = self.open(Ask::Board, -1, zero.then_some(0));
-        if zero {
-            let is_zero = self.sum(parts, 0, 0);
-            self.close(line, usize::from(is_zero), How::Search);
-            usize::from(!is_zero)
+impl Watch<Part> for Recorder<'_> {
+    fn ask(&self, part: &Part, target: Option<usize>) {
+        let mut state = self.lock();
+        let parent = state.top();
+        let key = general(part);
+        // The piece on the board: a heap is all the lines left beside the
+        // pieces, the other pieces are found by their form.
+        let slots = &mut state.slots[parent];
+        let nodes = if part.known_nimber().is_some() {
+            slots.iter().filter(|s| s.heap).fold(0, |n, s| n | s.nodes)
         } else {
-            let nimber = parts
-                .iter()
-                .fold(0, |n, part| n ^ self.part_nimber(part, 0));
-            self.close(line, nimber, How::Search);
-            nimber
-        }
-    }
-
-    /// `Search::sum`: whether the sum of `parts` has nimber `target`.
-    fn sum(&mut self, parts: &[Part], mut target: usize, depth: usize) -> bool {
-        let mut open = Vec::new();
-        for part in parts {
-            if let Some(nimber) = part.known_nimber() {
-                target ^= nimber;
-                continue;
-            }
-            match self.cache.get(&part.key()) {
-                Some(&Known::Nimber(nimber)) => target ^= nimber,
-                _ => open.push(part),
-            }
-        }
-        let Some(heaviest) = (0..open.len()).max_by_key(|&i| open[i].weight()) else {
-            return target == 0;
+            let slot = slots
+                .iter_mut()
+                .find(|s| !s.used && !s.heap && s.key == key)
+                .expect("the piece is on the board");
+            slot.used = true;
+            slot.nodes
         };
-        let heaviest = open.swap_remove(heaviest);
-        let mut others = 0;
-        for part in open {
-            others ^= self.part_nimber(part, depth);
-        }
-        self.part(heaviest, target ^ others, depth)
+        let next = state.pieces.len() as i32;
+        let piece = *state.pieces.entry(key).or_insert(next);
+        let node = state.open(Kind::Question, nodes, true);
+        state.nodes[node].piece = piece;
+        state.nodes[node].target = target.map_or(-1, |t| t as i32);
+        state.parts[node] = Some(part.clone());
     }
 
-    /// `Search::part_nimber`: the nimber of one piece.
-    fn part_nimber(&mut self, part: &Part, depth: usize) -> usize {
-        let piece = self.piece(part);
-        if let Some(nimber) = part.known_nimber() {
-            self.note(Ask::Value, piece, None, nimber, How::Heap);
-            return nimber;
-        }
-        let excluded = match self.cache.get(&part.key()) {
-            Some(&Known::Nimber(nimber)) => {
-                self.note(Ask::Value, piece, None, nimber, How::Cache);
-                return nimber;
+    fn instant(&self, answer: Instant) {
+        let mut state = self.lock();
+        let node = state.top();
+        let target = state.nodes[node].target;
+        let (how, nimber) = match answer {
+            Instant::Known(n) => (How::Heap, Some(n)),
+            Instant::Cached(n) => (How::Cache, Some(n)),
+            Instant::Excluded => (How::Excluded, None),
+            Instant::Bound => (How::Bound, None),
+        };
+        let nimber = nimber.map_or(-1, |n| n as i32);
+        state.nodes[node].nimber = nimber;
+        let answer = if target < 0 {
+            nimber
+        } else {
+            i32::from(nimber == target)
+        };
+        state.close(node, answer, how);
+    }
+
+    fn searched(&self, nimber: Option<usize>) {
+        let mut state = self.lock();
+        let node = state.top();
+        let target = state.nodes[node].target;
+        let how = match nimber {
+            _ if state.nodes[node].how == How::Mirror => How::Mirror,
+            None => How::Witness,
+            Some(n) => {
+                let failed = state.nodes[node + 1..].iter().any(|c| {
+                    c.parent == node as i32
+                        && c.kind == Kind::Reach
+                        && c.target == n as i32
+                        && c.answer == 0
+                        && c.how == How::Search
+                });
+                if failed { How::Exhausted } else { How::Limit }
             }
-            Some(&Known::Excluded(mask)) => mask,
+        };
+        if let Some(n) = nimber {
+            state.nodes[node].nimber = n as i32;
+        }
+        let answer = match nimber {
+            Some(n) if target < 0 => n as i32,
+            Some(n) => i32::from(n as i32 == target),
             None => 0,
         };
-        let line = self.open(Ask::Value, piece, None);
-        self.searched += 1;
-        let (nimber, how) = self.mex(part, excluded, part.nimber_bound(), depth);
-        self.publish(part, nimber);
-        self.close(line, nimber, how);
-        nimber
+        state.close(node, answer, how);
     }
 
-    /// `Search::part`: whether one piece has nimber `target`.
-    fn part(&mut self, part: &Part, target: usize, depth: usize) -> bool {
-        let piece = self.piece(part);
-        let key = part.key();
-        let known = self.cache.get(&key).copied();
-        if let Some(answer) = known.and_then(|k| k.is(target)) {
-            self.note(
-                Ask::Is,
-                piece,
-                Some(target),
-                usize::from(answer),
-                How::Cache,
-            );
-            return answer;
-        }
-        let excluded = match known {
-            Some(Known::Excluded(mask)) => mask,
-            _ => 0,
-        };
-        let bound = part.nimber_bound();
-        if target > bound {
-            self.note(Ask::Is, piece, Some(target), 0, How::Bound);
-            return false;
-        }
-        let line = self.open(Ask::Is, piece, Some(target));
-        self.searched += 1;
-        let (verdict, how) = self.decide(part, key, target, excluded, bound, depth);
-        let answer = match verdict {
-            Ok(nimber) => {
-                self.publish(part, nimber);
-                if nimber != target {
-                    self.lines[line].learned = nimber as i32;
-                }
-                nimber == target
-            }
-            Err(seen) => {
-                let all = self.exclude(key, seen | bit(target));
-                if let Some(nimber) = only_candidate(all, bound) {
-                    self.publish(part, nimber);
-                    self.lines[line].learned = nimber as i32;
-                    self.lines[line].candidate = true;
-                }
-                false
-            }
-        };
-        self.close(line, usize::from(answer), how);
-        answer
+    fn mirror(&self) {
+        let mut state = self.lock();
+        let node = state.top();
+        state.nodes[node].how = How::Mirror;
     }
 
-    /// `Search::mex`: the exact nimber of `part`, at most `bound` and not in
-    /// `excluded`.
-    fn mex(&mut self, part: &Part, excluded: u64, bound: usize, depth: usize) -> (usize, How) {
-        let key = part.key();
-        let options = match self.kept(key) {
-            Some(options) => options,
-            None => {
-                if excluded & 1 == 0 && part.is_zero_by_symmetry() {
-                    self.symmetric += 1;
-                    return (0, How::Mirror);
-                }
-                let mut reachable = 0;
-                let mut open = Vec::new();
-                part.visit_options(&mut |option| {
-                    match self.value(&option) {
-                        Some(nimber) => reachable |= bit(nimber),
-                        None => open.push(option),
-                    }
-                    std::ops::ControlFlow::Continue(())
-                });
-                self.expanded(reachable, open)
-            }
-        };
-        let piece = self.piece(part);
-        let nimber = self.lowest(piece, key, &options, excluded, bound, depth);
-        (nimber, How::Search)
+    fn kept(&self) {
+        let mut state = self.lock();
+        let node = state.top();
+        state.nodes[node].kept = true;
     }
 
-    /// `Search::decide`: `Ok(nimber)` if the search settled the nimber,
-    /// `Err(seen)` if it only showed the nimber is not `target`, nor any
-    /// value in `seen`.
-    fn decide(
-        &mut self,
-        part: &Part,
-        key: Fingerprint,
-        target: usize,
-        excluded: u64,
-        bound: usize,
-        depth: usize,
-    ) -> (Result<usize, u64>, How) {
-        let piece = self.piece(part);
-        let options = match self.kept(key) {
-            Some(options) => options,
-            None => {
-                let mut reachable = 0u64;
-                let mut hit = false;
-                {
-                    let (cache, invariants) = (&*self, &self.invariants);
-                    part.visit_options_where(&|inv| invariants.contains(&inv), &mut |option| {
-                        note(cache.value(&option), target, &mut reachable, &mut hit)
-                    });
-                }
-                if hit {
-                    self.note(Ask::Reach, piece, Some(target), 1, How::Listed);
-                    return (Err(reachable), How::Listed);
-                }
-                if excluded & 1 == 0 && part.is_zero_by_symmetry() {
-                    self.symmetric += 1;
-                    return (Ok(0), How::Mirror);
-                }
-                let mut open = Vec::new();
-                part.visit_options(&mut |option| {
-                    let value = self.value(&option);
-                    if value.is_none() {
-                        open.push(option);
-                    }
-                    note(value, target, &mut reachable, &mut hit)
-                });
-                if hit {
-                    self.note(Ask::Reach, piece, Some(target), 1, How::Listed);
-                    return (Err(reachable), How::Listed);
-                }
-                self.expanded(reachable, open)
-            }
+    fn listed(&self) {
+        let mut state = self.lock();
+        let node = state.top();
+        state.nodes[node].listed = true;
+        state.nodes[node].listed_at = state.clock as i32;
+    }
+
+    fn witness(&self, option: Option<&[Part]>) {
+        let (part, target) = {
+            let state = self.lock();
+            let node = state.top();
+            let part = state.parts[node].clone().expect("a question");
+            (part, state.nodes[node].target as usize)
         };
-        let reached = if options.reachable & bit(target) != 0 {
-            self.note(Ask::Reach, piece, Some(target), 1, How::Listed);
-            true
-        } else if target < bound {
-            self.reach(piece, &options.open, target, depth + 1)
+        let option = match option {
+            Some(option) => option.to_vec(),
+            None => self.known_option(&part, target),
+        };
+        self.known_reach(target, &option);
+    }
+
+    fn unreachable(&self, target: usize) {
+        self.reach_note(target, 0, How::Bound);
+    }
+
+    fn skip(&self, value: usize, excluded: bool) {
+        if excluded {
+            self.reach_note(value, 1, How::Excluded);
         } else {
-            // No move from n dots reaches ∗n.
-            self.note(Ask::Reach, piece, Some(target), 0, How::Bound);
-            false
-        };
-        if reached {
-            let seen = options.reachable;
-            if options.open.len() <= KEPT_OPTIONS {
-                self.kept.insert(key, options);
-            }
-            return (Err(seen), How::Search);
+            let part = {
+                let state = self.lock();
+                state.parts[state.top()].clone().expect("a question")
+            };
+            self.known_reach(value, &self.known_option(&part, value));
         }
-        let nimber = self.lowest(piece, key, &options, excluded, target, depth);
-        (Ok(nimber), How::Search)
     }
 
-    fn expanded(&mut self, reachable: u64, mut open: Vec<Vec<Part>>) -> Options {
-        self.expanded += 1;
-        open.sort_by_cached_key(|option| option.iter().map(Part::weight).max());
-        Options { reachable, open }
+    fn reach(&self, target: usize) {
+        let mut state = self.lock();
+        let question = state.question();
+        let nodes = state.nodes[question].nodes.clone();
+        let node = state.open(Kind::Reach, 0, true);
+        state.nodes[node].target = target as i32;
+        state.nodes[node].nodes = nodes;
     }
 
-    fn kept(&mut self, key: Fingerprint) -> Option<Options> {
-        let Options {
-            mut reachable,
-            mut open,
-        } = self.kept.remove(&key)?;
-        open.retain(|option| match self.value(option) {
-            Some(nimber) => {
-                reachable |= bit(nimber);
-                false
-            }
-            None => true,
-        });
-        Some(Options { reachable, open })
+    fn reached(&self, found: bool) {
+        let mut state = self.lock();
+        let node = state.top();
+        state.close(node, i32::from(found), How::Search);
     }
 
-    /// `Search::lowest`: the smallest value below `limit` no option has, or
-    /// `limit`.
-    fn lowest(
-        &mut self,
-        piece: i32,
-        key: Fingerprint,
-        options: &Options,
-        excluded: u64,
-        limit: usize,
-        depth: usize,
-    ) -> usize {
-        for value in 0..limit {
-            if options.reachable & bit(value) != 0 {
-                self.note(Ask::Reach, piece, Some(value), 1, How::Listed);
-                continue;
-            }
-            if Known::Excluded(excluded).is(value).is_some() {
-                self.note(Ask::Reach, piece, Some(value), 1, How::Ruled);
-                continue;
-            }
-            if !self.reach(piece, &options.open, value, depth + 1) {
-                return value;
-            }
-            if value < EXCLUDABLE {
-                self.exclude(key, 1 << value);
-            }
-        }
-        limit
-    }
-
-    /// `Search::mirrored`: whether `option` is certified to be `target` by
-    /// known nimbers and a mirror strategy for the one piece left.
-    fn mirrored(&mut self, option: &[Part], mut target: usize) -> bool {
-        let mut open = None;
-        for part in option {
-            if let Some(nimber) = part.known_nimber() {
-                target ^= nimber;
-                continue;
-            }
-            match self.cache.get(&part.key()) {
-                Some(&Known::Nimber(nimber)) => target ^= nimber,
-                Some(&Known::Excluded(mask)) if mask & 1 == 1 => return false,
-                _ if open.is_some() => return false,
-                _ => open = Some(part),
-            }
-        }
-        target == 0
-            && open.is_none_or(|part| {
-                let mirror = part.is_zero_by_symmetry();
-                if mirror {
-                    self.symmetric += 1;
-                    self.publish(part, 0);
-                }
-                mirror
-            })
-    }
-
-    /// `Search::any`, logged as a "can a move reach ∗target?" question.
-    fn reach(&mut self, piece: i32, options: &[Vec<Part>], target: usize, depth: usize) -> bool {
-        let line = self.open(Ask::Reach, piece, Some(target));
-        let found = self.any(options, target, depth);
-        self.close(line, usize::from(found), How::Search);
-        found
-    }
-
-    fn any(&mut self, options: &[Vec<Part>], target: usize, depth: usize) -> bool {
-        if depth <= LOOKAHEAD {
-            for option in options {
-                if self.mirrored(option, target) {
-                    let line = self.move_line(option, target);
-                    self.close(line, 1, How::Mirror);
-                    return true;
-                }
-            }
-        }
-        for option in options {
-            let line = self.move_line(option, target);
-            let quick = self.value(option).is_some();
-            let found = self.sum(option, target, depth);
-            self.close(
-                line,
-                usize::from(found),
-                if quick { How::Cache } else { How::Search },
-            );
-            if found {
-                return true;
-            }
-        }
-        false
-    }
-
-    /// Opens a "does this move reach ∗target?" line.
-    fn move_line(&mut self, option: &[Part], target: usize) -> usize {
-        let mut heap = 0;
-        let mut pieces = Vec::new();
-        for part in option {
-            match self.quick(part) {
-                Some(n) if part.known_nimber().is_some() => heap ^= n,
-                _ => pieces.push(self.piece(part) as u32),
-            }
-        }
-        let line = self.open(Ask::Move, -1, Some(target));
-        self.lines[line].pieces = pieces;
-        self.lines[line].heap = heap as u32;
-        line
-    }
-
-    // ---- drawing ----
-
-    /// Every piece met, with its dots on `board` where some position of the
-    /// board has it as its only part.
-    fn pieces(&self, board: &Position) -> Vec<PieceInfo> {
-        // Pieces are matched by their general normal form, since the same
-        // piece may come as a grid from one position and in the general form
-        // from another.
-        let general = |part: &Part| weighted_parts(part.classes())[0].key();
-        let wanted: HashMap<Fingerprint, usize> = self
-            .found
+    fn certified(&self, option: &[Part]) {
+        let mirror = option
             .iter()
-            .enumerate()
-            .map(|(i, part)| (general(part), i))
-            .collect();
-        let mut nodes: Vec<Option<Nodes>> = vec![None; self.found.len()];
-        let all = board.nodes();
-        let dots: Vec<usize> = nodes_iter(all).collect();
-        let mut missing = self.found.len();
-        let mut solved = HashMap::new();
-        // Larger sets of dots first, so a piece is shown where the board is
-        // still fullest.
-        for subset in (1u64..1 << dots.len()).rev() {
-            if missing == 0 {
-                break;
-            }
-            let keep: Nodes = dots
-                .iter()
-                .enumerate()
-                .filter(|&(i, _)| subset >> i & 1 == 1)
-                .fold(0, |s, (_, &d)| s | 1 << d);
-            let position = board.play(all & !keep);
-            if position.nodes() != keep {
-                continue;
-            }
-            if let [part] = &position.parts()[..]
-                && let Some(&i) = wanted.get(&general(part))
-                && nodes[i].is_none()
-            {
-                nodes[i] = Some(keep);
-                missing -= 1;
-            }
-        }
-        self.found
-            .iter()
-            .zip(nodes)
-            .map(|(part, nodes)| PieceInfo {
-                nodes: nodes.map(to_labels).unwrap_or_default(),
-                lines: part
-                    .lines()
-                    .iter()
-                    .map(|&l| {
-                        nodes_iter(l)
-                            .map(|n| n.to_string())
-                            .collect::<Vec<_>>()
-                            .join(",")
-                    })
-                    .collect(),
-                dots: part.node_count() as u32,
-                // The search may only have ruled values out: solve it.
-                nimber: exact(part, &mut solved, &mut 0) as u32,
-            })
-            .collect()
+            .any(|p| p.known_nimber().is_none() && p.is_zero_by_symmetry());
+        let how = if mirror { How::Mirror } else { How::Cache };
+        let mut state = self.lock();
+        let node = self.add_move(&mut state, option, how, true);
+        state.close(node, 1, how);
     }
-}
 
-/// `Seen::note`: records an option's nimber; breaks once one is the target.
-fn note(
-    value: Option<usize>,
-    target: usize,
-    reachable: &mut u64,
-    hit: &mut bool,
-) -> std::ops::ControlFlow<()> {
-    match value {
-        Some(n) if n == target => {
-            *hit = true;
-            return std::ops::ControlFlow::Break(());
-        }
-        Some(n) => *reachable |= bit(n),
-        None => {}
+    fn try_option(&self, option: &[Part]) {
+        let mut state = self.lock();
+        self.add_move(&mut state, option, How::Search, true);
     }
-    std::ops::ControlFlow::Continue(())
-}
 
-/// The single value at most `bound` that `excluded` leaves, if any.
-fn only_candidate(excluded: u64, bound: usize) -> Option<usize> {
-    if excluded == 0 || bound >= EXCLUDABLE {
-        return None;
+    fn tried(&self, found: Option<bool>) {
+        let mut state = self.lock();
+        let node = state.top();
+        // A move whose pieces were all known needed no question.
+        let quiet = state.clock == state.nodes[node].opened;
+        let how = if quiet { How::Cache } else { How::Search };
+        state.close(node, i32::from(found.expect("one thread")), how);
     }
-    let candidates = !excluded & (u64::MAX >> (63 - bound));
-    candidates
-        .is_power_of_two()
-        .then(|| candidates.trailing_zeros() as usize)
+
+    fn candidate(&self, nimber: usize) {
+        let mut state = self.lock();
+        let node = state.top();
+        state.nodes[node].nimber = nimber as i32;
+        state.nodes[node].candidate = true;
+    }
 }
 
 #[cfg(test)]
@@ -915,6 +817,39 @@ mod tests {
         boards
     }
 
+    /// A watched run asks the same questions as an unwatched one: it ends
+    /// with the same cache (every answer, as nimbers) and the same counters.
+    #[test]
+    fn watching_changes_nothing() {
+        for (name, board) in boards() {
+            for zero in [false, true] {
+                let parts = board.position().parts();
+                let plain = Evaluator::with_threads(1);
+                let watched = Evaluator::with_threads(1);
+                let recorder = Recorder::new(&watched, board.position(), &parts, zero);
+                if zero {
+                    assert_eq!(
+                        plain.has_nimber(&parts, 0),
+                        watched.watch_has_nimber(&parts, 0, &recorder),
+                        "{name}"
+                    );
+                } else {
+                    assert_eq!(
+                        plain.nimber(&parts),
+                        watched.watch_nimber(&parts, &recorder),
+                        "{name}"
+                    );
+                }
+                assert_eq!(plain.stats(), watched.stats(), "{name} {zero}");
+                let mut a = plain.entries();
+                let mut b = watched.entries();
+                a.sort_unstable();
+                b.sort_unstable();
+                assert_eq!(a, b, "{name} {zero}");
+            }
+        }
+    }
+
     #[test]
     fn trace_agrees_with_the_evaluator() {
         for (name, board) in boards() {
@@ -925,6 +860,21 @@ mod tests {
                 assert_eq!(t.searched, real.searched, "{name} {zero}");
                 assert_eq!(t.expanded, real.expanded, "{name} {zero}");
                 assert_eq!(t.symmetric, real.symmetric, "{name} {zero}");
+                // The tree shows the same counts.
+                let questions = |f: &dyn Fn(&TraceNode) -> bool| {
+                    t.nodes
+                        .iter()
+                        .filter(|n| n.kind == Kind::Question && f(n))
+                        .count() as u32
+                };
+                let instant = [How::Heap, How::Cache, How::Excluded, How::Bound];
+                assert_eq!(
+                    questions(&|n| !instant.contains(&n.how)),
+                    t.searched,
+                    "{name} {zero}"
+                );
+                assert_eq!(questions(&|n| n.listed), t.expanded, "{name} {zero}");
+                assert_eq!(questions(&|_| true), t.questions, "{name} {zero}");
                 if !zero {
                     assert_eq!(t.nimber, crate::solver::nimber(&board), "{name}");
                 }
@@ -932,33 +882,57 @@ mod tests {
         }
     }
 
+    /// The boards of the figure, and the others above: the tree is well
+    /// formed and every piece is drawn where it is on the board.
     #[test]
     fn trace_is_well_formed() {
-        // The boards of the stepper figure.
-        for board in [
-            Board::rect(2, 3).unwrap(),
-            Board::triangle(3).unwrap(),
-            Board::rect(3, 3).unwrap(),
-        ] {
+        for (name, board) in boards() {
             for zero in [false, true] {
                 let t = trace(&board, zero);
-                assert!(!t.lines.is_empty());
-                let mut seen = vec![0; t.steps as usize];
-                for line in &t.lines {
-                    assert!(line.opened <= line.closed && line.closed < t.steps);
-                    seen[line.opened as usize] += 1;
-                    if line.closed != line.opened {
-                        seen[line.closed as usize] += 1;
+                let mut opened = vec![false; t.steps as usize];
+                for (i, node) in t.nodes.iter().enumerate() {
+                    assert!(
+                        node.opened <= node.closed && node.closed < t.steps,
+                        "{name}"
+                    );
+                    opened[node.opened as usize] = true;
+                    if node.parent >= 0 {
+                        let parent = &t.nodes[node.parent as usize];
+                        assert!(node.parent < i as i32);
+                        assert_eq!(node.depth, parent.depth + 1);
+                        assert!(parent.opened <= node.opened && node.closed <= parent.closed);
+                    }
+                    match node.kind {
+                        Kind::Question => {
+                            let alone = keep_only(&board, node.nodes.clone()).unwrap();
+                            let nimber = crate::solver::nimber(&alone) as i32;
+                            if node.nimber >= 0 {
+                                assert_eq!(node.nimber, nimber, "{name}");
+                            }
+                            if node.target < 0 {
+                                assert_eq!(node.answer, nimber, "{name}");
+                            } else {
+                                assert_eq!(node.answer, i32::from(nimber == node.target));
+                            }
+                        }
+                        Kind::Move => {
+                            // The move is legal, and it leaves the pieces shown.
+                            let piece = keep_only(&board, node.nodes.clone()).unwrap();
+                            assert!(piece.is_move(node.take.clone()), "{name}");
+                            let after = piece.play(node.take.clone()).unwrap();
+                            let mut rest = node.rest.clone();
+                            let mut left = after.nodes();
+                            rest.sort_unstable();
+                            left.sort_unstable();
+                            assert_eq!(rest, left, "{name}");
+                            let value = crate::solver::nimber(&after) as i32;
+                            assert_eq!(node.answer, i32::from(value == node.target), "{name}");
+                        }
+                        _ => {}
                     }
                 }
-                // Every step opens or closes exactly one line.
-                assert!(seen.iter().all(|&n| n == 1), "{seen:?}");
-                // Every piece is found on the board, and its nimber is right.
-                for piece in &t.pieces {
-                    assert_eq!(piece.nodes.len() as u32, piece.dots);
-                    let alone = keep_only(&board, piece.nodes.clone()).unwrap();
-                    assert_eq!(crate::solver::nimber(&alone), piece.nimber);
-                }
+                // Every step opens something, except those that only close.
+                assert!(opened[0]);
             }
         }
     }

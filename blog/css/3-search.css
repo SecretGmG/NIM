@@ -35,54 +35,116 @@
 #search .bars .value { font-weight: 700; font-variant-numeric: tabular-nums; }
 #search .bars .note { flex-basis: 100%; font-size: 0.8rem; color: var(--muted); }
 
-/* The stepper */
-#search .stepper {
-  display: grid;
-  grid-template-columns: 1fr minmax(9rem, 15rem);
-  gap: 1rem;
-  margin: 0.6rem 0;
-}
-#search .log-box {
-  position: relative;
-  height: 20rem;
-  overflow-y: auto;
+/* The search, step by step: a tree of questions */
+#search .tree-box {
+  height: 26rem;
+  overflow: auto;
   border: 2px solid var(--faint);
   border-radius: var(--radius);
-  padding: 0.4rem 0.5rem;
-  scroll-behavior: smooth;
+  padding: 0.4rem 0.4rem 0.6rem;
+  margin: 0.6rem 0 0.4rem;
 }
-#search .log {
+#search .tree-box:focus-visible { outline: none; border-color: var(--yellow); }
+#search .tree, #search .tree ul {
   list-style: none;
   margin: 0;
   padding: 0;
-  font-size: 0.88rem;
-  line-height: 1.45;
 }
-#search .log:focus-visible { outline: none; }
-#search .log-box:focus-within { border-color: var(--yellow); }
-#search .log li {
-  padding: 0.1rem 0.3rem 0.1rem calc(0.3rem + var(--depth) * 0.9rem);
-  border-left: 3px solid transparent;
+#search .tree ul {
+  margin-left: 0.85rem;
+  padding-left: 0.55rem;
+  border-left: 2px solid var(--faint);
 }
-#search .log li.open .q { color: var(--ink); }
-#search .log li:not(.open) .q { color: var(--muted); }
-#search .log li.current { border-left-color: var(--yellow); background: color-mix(in srgb, var(--yellow) 10%, transparent); }
-#search .log li.current .q { color: var(--ink); }
-#search .log .a { margin-left: 0.4rem; }
-#search .log .nimber { font-size: 0.85em; padding: 0 0.25em; }
-#search .yes, #search .no { font-family: var(--font-display); font-weight: 700; }
-#search .yes { color: var(--green); }
-#search .no { color: var(--red); }
-#search .why { color: var(--muted); font-size: 0.85em; margin-left: 0.4rem; }
-#search .why::before { content: "("; }
-#search .why::after { content: ")"; }
-#search p.why::before, #search p.why::after { content: none; }
-#search .piece-name { font-family: var(--font-display); color: var(--ink); }
+/* The moves for one value are a list under their heading, not a level. */
+#search .tree ul.flat { margin-left: 0; border-left: none; padding-left: 0.2rem; }
+#search .tree li:has(> .row.path) > ul { border-left-color: color-mix(in srgb, var(--yellow) 55%, var(--faint)); }
 
-#search .pieces { display: flex; flex-direction: column; gap: 0.6rem; }
-#search .pieces figure { margin: 0; }
-#search .pieces figcaption { text-align: center; font-size: 0.85rem; color: var(--muted); }
-#search .pieces .board { max-height: 9rem; }
+#search .row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.15rem 0.4rem;
+  padding: 0.15rem 0.35rem;
+  margin: 0.12rem 0;
+  border-left: 4px solid transparent;
+  border-radius: 0 var(--radius) var(--radius) 0;
+  font-size: 0.9rem;
+  line-height: 1.35;
+  max-width: 36rem;
+}
+#search .row .q { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 0.25rem; }
+#search .row.done .q { color: var(--muted); }
+#search .row.path .q { color: var(--ink); }
+#search .row.current {
+  outline: 2px solid var(--yellow);
+  outline-offset: -2px;
+  background: color-mix(in srgb, var(--yellow) 8%, transparent);
+}
+#search .row.current .q { color: var(--ink); }
+#search .row.reach { font-size: 0.82rem; }
+#search .row.reach .q { font-family: var(--font-display); font-size: 0.78rem; }
+#search .row[data-meaning="yes"] { border-left-color: var(--green); }
+#search .row[data-meaning="no"] { border-left-color: var(--red); }
+#search .row[data-meaning="nimber"] { border-left-color: var(--cyan); }
+#search .row .a { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 0.3rem; margin-left: auto; }
+#search .row .nimber { font-size: 0.85em; padding: 0 0.25em; }
+
+#search .fold {
+  min-height: 0;
+  width: 1.5rem;
+  height: 1.5rem;
+  padding: 0;
+  font-size: 0.85rem;
+  line-height: 1;
+  border-width: 2px;
+  border-color: var(--faint);
+  color: var(--muted);
+}
+#search .fold[hidden] { display: none; }
+
+/* Small boards: the piece in ink, the dots a move takes in yellow, the
+   rest of the board as specks. */
+#search .mini {
+  height: 2.8rem;
+  width: calc(2.8rem * var(--aspect, 1));
+  flex: none;
+  overflow: visible;
+}
+#search .row.move .mini { height: 3.2rem; width: calc(3.2rem * var(--aspect, 1)); }
+#search .mini .track { stroke: var(--track); stroke-width: 12; stroke-linecap: round; fill: none; }
+#search .mini .dot { fill: var(--ink); }
+#search .mini .dot.taken { fill: var(--select); }
+#search .mini .speck { fill: var(--track); }
+#search .row.done:not(.current) .mini { opacity: 0.7; }
+
+#search .beside { color: var(--muted); font-size: 0.82em; }
+
+#search .answer, #search .tag { font-family: var(--font-display); font-weight: 700; }
+#search .answer { font-size: 0.8rem; }
+#search .answer.yes { color: var(--green); }
+#search .answer.no { color: var(--red); }
+#search .tag {
+  font-size: 0.68rem;
+  padding: 0 0.35em;
+  border: 2px solid currentColor;
+  border-radius: var(--radius);
+  white-space: nowrap;
+}
+#search .tag.yes { color: var(--green); }
+#search .tag.no { color: var(--red); }
+#search .tag.nimber { color: var(--nimber); border-style: dashed; }
+#search .learned { color: var(--muted); font-size: 0.85em; }
+
+#search .step-text { min-height: 3em; margin: 0.4rem 0 0.2rem; }
+#search .counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.2rem 1.2rem;
+  margin: 0.2rem 0;
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+#search .counts strong { color: var(--ink); font-variant-numeric: tabular-nums; }
 
 /* The bound */
 #search .tiles {
@@ -117,15 +179,13 @@
 @media (max-width: 34rem) {
   #search .panel { grid-template-columns: 1fr; }
   #search .small-board .board { max-height: 10rem; }
-  #search .stepper { grid-template-columns: 1fr; }
-  #search .stepper .pieces { flex-direction: row; flex-wrap: wrap; order: -1; justify-content: center; }
-  #search .pieces figure { flex: 0 1 9rem; }
-  #search .log-box { height: 16rem; }
-  #search .log li { padding-left: calc(0.2rem + var(--depth) * 0.45rem); }
+  #search .tree-box { height: 24rem; padding: 0.3rem 0.2rem 0.5rem; }
+  #search .tree ul { margin-left: 0.2rem; padding-left: 0.25rem; }
+  #search .fold { width: 1.25rem; height: 1.25rem; }
+  #search .row { font-size: 0.85rem; padding: 0.1rem 0.2rem; gap: 0.1rem 0.3rem; }
+  #search .mini { height: 2rem; width: calc(2rem * var(--aspect, 1)); }
+  #search .row.move .mini { height: 2.3rem; width: calc(2.3rem * var(--aspect, 1)); }
   #search .bars { grid-template-columns: 1fr; gap: 0.15rem; }
   #search .bars dd { margin-bottom: 0.4rem; flex-wrap: wrap; }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  #search .log-box { scroll-behavior: auto; }
-}
