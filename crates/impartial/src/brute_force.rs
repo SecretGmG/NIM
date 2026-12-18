@@ -20,6 +20,8 @@ struct Game {
     /// Nodes whose nimber is "known" (like a heap) or certified zero.
     known: Vec<bool>,
     mirror: Vec<bool>,
+    /// A true upper bound on each nimber: tight, loose or none.
+    bounds: Vec<usize>,
     /// Option generations left before `cancel` is set.
     budget: AtomicUsize,
     cancel: Arc<AtomicBool>,
@@ -78,11 +80,19 @@ impl Game {
         let mirror = (0..nodes)
             .map(|i| nimbers[i] == 0 && rng.below(3) == 0)
             .collect();
+        let bounds = (0..nodes)
+            .map(|i| match rng.below(3) {
+                0 => nimbers[i],
+                1 => nimbers[i] + 1 + rng.below(3) as usize,
+                _ => usize::MAX,
+            })
+            .collect();
         Arc::new(Self {
             options,
             nimbers,
             known,
             mirror,
+            bounds,
             budget: AtomicUsize::new(usize::MAX),
             cancel: Arc::new(AtomicBool::new(false)),
             panic_in: AtomicUsize::new(usize::MAX),
@@ -184,9 +194,28 @@ impl Component for Node {
         self.id as usize
     }
 
+    fn nimber_bound(&self) -> usize {
+        self.game.bounds[self.id as usize]
+    }
+
     fn is_zero_by_symmetry(&self) -> bool {
         self.game.mirror[self.id as usize]
     }
+}
+
+/// The game in which node `i` has every node below it as an option, so that
+/// its nimber is `i`; `bounds` gives the bound of each node.
+fn ladder(nodes: usize, bounds: impl Fn(usize) -> usize) -> Arc<Game> {
+    let mut game = Game::random(0, 1, 1);
+    let game_mut = Arc::get_mut(&mut game).unwrap();
+    game_mut.options = (0..nodes as u32)
+        .map(|i| (0..i).map(|j| vec![j]).collect())
+        .collect();
+    game_mut.nimbers = (0..nodes).collect();
+    game_mut.known = vec![false; nodes];
+    game_mut.mirror = vec![false; nodes];
+    game_mut.bounds = (0..nodes).map(bounds).collect();
+    game
 }
 
 /// Every evaluator configuration worth testing.
@@ -273,24 +302,102 @@ fn exact_nimbers_match_brute_force() {
 
 #[test]
 fn nimbers_beyond_the_exclusion_masks() {
-    // Node i has every node below it as an option: its nimber is i.
-    let nodes = 150;
+    // Without bounds, with tight ones and with loose ones.
+    let bounds: [fn(usize) -> usize; 3] = [|_| usize::MAX, |i| i, |i| i + 2];
+    for bounds in bounds {
+        let game = ladder(150, bounds);
+        for evaluator in evaluators() {
+            assert!(!evaluator.has_nimber(&[game.node(140)], 139));
+            assert!(!evaluator.has_nimber(&[game.node(140)], 141));
+            assert!(evaluator.has_nimber(&[game.node(140)], 140));
+            assert!(evaluator.has_nimber(&[game.node(130), game.node(70)], 130 ^ 70));
+            assert_eq!(evaluator.nimber(&[game.node(149)]), 149);
+            assert_consistent(&evaluator, &game);
+        }
+    }
+}
+
+#[test]
+fn bounds_answer_without_searching() {
+    let game = ladder(40, |i| i);
+    let evaluator = Evaluator::with_threads(1);
+    // Above the bound: no option is built.
+    assert!(!evaluator.has_nimber(&[game.node(30)], 31));
+    assert!(!evaluator.has_nimber(&[game.node(30)], 500));
+    assert_eq!(game.builds.load(Ordering::Relaxed), 0);
+    assert_eq!(evaluator.stats().searched, 0);
+
+    // At the bound, the options need not be shown not to have the value: of
+    // node 3 with bound 3, only the nodes below it are ever searched.
+    assert!(evaluator.has_nimber(&[game.node(3)], 3));
+    assert_eq!(evaluator.stats().searched, 1 + 3);
+    assert_consistent(&evaluator, &game);
+
+    // Bound 2 and the values 0 and 1 excluded leave only 2.
+    let game = ladder(40, |i| if i == 2 { 2 } else { usize::MAX });
+    let evaluator = Evaluator::with_threads(1);
+    assert!(!evaluator.has_nimber(&[game.node(2)], 0));
+    assert_eq!(evaluator.cached_nimber(&[game.node(2)]), None);
+    assert!(!evaluator.has_nimber(&[game.node(2)], 1));
+    assert_eq!(evaluator.cached_nimber(&[game.node(2)]), Some(2));
+    assert_consistent(&evaluator, &game);
+}
+
+#[test]
+fn options_of_undecided_components_are_kept() {
+    let game = ladder(10, |_| usize::MAX);
+    let evaluator = Evaluator::with_threads(1);
+    // Node 3 is the witness; all options were built and stay open or cached.
+    assert!(!evaluator.has_nimber(&[game.node(5)], 3));
+    assert_eq!(evaluator.cached_nimber(&[game.node(5)]), None);
+    let (builds, expanded) = (
+        game.builds.load(Ordering::Relaxed),
+        evaluator.stats().expanded,
+    );
+    // Nodes 0 to 3 are cached by now, so the kept options answer this
+    // question without building anything.
+    assert!(!evaluator.has_nimber(&[game.node(5)], 2));
+    assert_eq!(game.builds.load(Ordering::Relaxed), builds);
+    // The exact nimber only needs node 4, which builds its own options.
+    assert_eq!(evaluator.nimber(&[game.node(5)]), 5);
+    assert_eq!(evaluator.stats().expanded, expanded + 1);
+    assert_consistent(&evaluator, &game);
+
+    // Clearing forgets kept options too.
+    assert!(!evaluator.has_nimber(&[game.node(7)], 3));
+    evaluator.clear();
+    let builds = game.builds.load(Ordering::Relaxed);
+    assert!(!evaluator.has_nimber(&[game.node(7)], 3));
+    assert!(game.builds.load(Ordering::Relaxed) > builds);
+}
+
+#[test]
+fn mirror_strategies_are_found_before_searching() {
+    // Node 5 has the options 2, 3 and 4, of which only the heaviest, node 4,
+    // has nimber zero, by a mirror strategy.
     let mut game = Game::random(0, 1, 1);
     let game_mut = Arc::get_mut(&mut game).unwrap();
-    game_mut.options = (0..nodes as u32)
-        .map(|i| (0..i).map(|j| vec![j]).collect())
-        .collect();
-    game_mut.nimbers = (0..nodes).collect();
-    game_mut.known = vec![false; nodes];
-    game_mut.mirror = vec![false; nodes];
-    for evaluator in evaluators() {
-        assert!(!evaluator.has_nimber(&[game.node(140)], 139));
-        assert!(!evaluator.has_nimber(&[game.node(140)], 141));
-        assert!(evaluator.has_nimber(&[game.node(140)], 140));
-        assert!(evaluator.has_nimber(&[game.node(130), game.node(70)], 130 ^ 70));
-        assert_eq!(evaluator.nimber(&[game.node(149)]), 149);
-        assert_consistent(&evaluator, &game);
-    }
+    game_mut.options = vec![
+        vec![],
+        vec![vec![0]],
+        vec![vec![0], vec![1]],
+        vec![vec![0], vec![1], vec![2]],
+        vec![vec![1], vec![2], vec![3]],
+        vec![vec![2], vec![3], vec![4]],
+    ];
+    game_mut.nimbers = vec![0, 1, 2, 3, 0, 1];
+    game_mut.known = vec![false; 6];
+    game_mut.mirror = vec![false, false, false, false, true, false];
+    game_mut.bounds = vec![usize::MAX; 6];
+    let evaluator = Evaluator::with_threads(1);
+    assert!(!evaluator.has_nimber(&[game.node(5)], 0));
+    // Only node 5 was built (once filtered, once in full): node 4 is the
+    // heaviest option, yet nodes 2 and 3 were never searched.
+    assert_eq!(game.builds.load(Ordering::Relaxed), 2);
+    assert_eq!(evaluator.stats().symmetric, 1);
+    assert_eq!(evaluator.cached_nimber(&[game.node(4)]), Some(0));
+    assert_eq!(evaluator.cached_nimber(&[game.node(2)]), None);
+    assert_consistent(&evaluator, &game);
 }
 
 #[test]
@@ -333,14 +440,23 @@ fn cancellation_at_every_point_leaves_a_true_cache() {
 #[test]
 fn panics_release_claims() {
     let game = Game::random(3, 60, 5);
+    // The node that takes the longest search, to panic halfway through it.
+    let search = |id: usize| {
+        let before = game.builds.load(Ordering::Relaxed);
+        Evaluator::with_threads(1).nimber(&[game.node(id)]);
+        game.builds.load(Ordering::Relaxed) - before
+    };
+    let root = (0..60).max_by_key(|&id| search(id)).unwrap();
+    let builds = search(root);
+    assert!(builds >= 10, "{builds}");
     for threads in [1, 4] {
         let evaluator = Evaluator::with_threads(threads);
-        game.panic_in.store(25, Ordering::Relaxed);
-        let result = catch_unwind(AssertUnwindSafe(|| evaluator.nimber(&[game.node(59)])));
+        game.panic_in.store(builds / 2, Ordering::Relaxed);
+        let result = catch_unwind(AssertUnwindSafe(|| evaluator.nimber(&[game.node(root)])));
         assert!(result.is_err());
         assert_consistent(&evaluator, &game);
         game.panic_in.store(usize::MAX, Ordering::Relaxed);
-        assert_eq!(evaluator.nimber(&[game.node(59)]), game.nimbers[59]);
+        assert_eq!(evaluator.nimber(&[game.node(root)]), game.nimbers[root]);
         assert_consistent(&evaluator, &game);
     }
 }
@@ -409,7 +525,7 @@ fn cached_witnesses_are_found_without_building_options() {
 fn exclusions_answer_later_questions() {
     let game = Game::random(9, 100, 6);
     let id = (50..100)
-        .find(|&i| game.nimbers[i] >= 2 && !game.known[i])
+        .find(|&i| game.nimbers[i] >= 2 && !game.known[i] && game.bounds[i] == usize::MAX)
         .unwrap();
     let evaluator = Evaluator::with_threads(1);
     let wrong = game.nimbers[id] + 1;

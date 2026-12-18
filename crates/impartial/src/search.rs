@@ -11,6 +11,19 @@
 //! earlier ones stopped. A sum is reduced to one question about its heaviest
 //! part after computing the exact nimbers of the others.
 //!
+//! Searching is the last resort. A component may certify facts about its
+//! nimber that need no search: the nimber itself, an upper bound
+//! ([`Component::nimber_bound`]) or a mirror strategy
+//! ([`Component::is_zero_by_symmetry`]). A bound rejects larger targets,
+//! settles the nimber once every smaller value is reachable, and together
+//! with the values already excluded may leave a single candidate. Near the
+//! root, where every search below is large, all open options are checked for a
+//! mirror strategy before any of them is searched.
+//!
+//! A component that was expanded but not decided is likely to be asked about
+//! again, so its options are kept for a while (the most recent short lists,
+//! in a table of fixed size) and need not be built a second time.
+//!
 //! Options are searched in parallel where all of them must be examined
 //! anyway: the first open option is searched alone ("young brothers wait"),
 //! the rest in parallel, abandoning the others as soon as one answers the
@@ -28,13 +41,24 @@ use rayon::prelude::*;
 
 use crate::{
     Cancelled, Component, Evaluator, NimberSet,
-    cache::{Claim, EXCLUDABLE, Known},
+    cache::{Claim, EXCLUDABLE, Known, only_candidate},
 };
 
 /// How many open options are searched one at a time before the rest are
 /// searched in parallel. The first options settle a position often enough
 /// that searching their siblings at the same time would mostly be wasted.
 const ELDEST: usize = 1;
+
+/// Option lists with more open options than this are not kept. Short lists
+/// belong to the small positions deep in the search, which are asked about
+/// most often, and the limit bounds the memory the kept lists take.
+const KEPT_OPTIONS: usize = 64;
+
+/// How many levels below the root look for a mirror strategy in every open
+/// option before searching any of them. One such option settles a question
+/// that may otherwise take a long search, but checking all options of every
+/// position costs more than it saves once the searches below are small.
+const LOOKAHEAD: usize = 3;
 
 /// A chain of flags: a search stops when any of its callers no longer needs
 /// it, or the whole computation was cancelled (the root flag).
@@ -71,9 +95,17 @@ type Step<T> = Result<Option<T>, Cancelled>;
 /// What examining the options of a component established.
 enum Verdict {
     Nimber(usize),
-    /// The nimber is not the target, nor any of these values (the nimbers
-    /// of options seen on the way).
-    Not(NimberSet),
+    /// The nimber is not the target, nor any of the values below
+    /// [`EXCLUDABLE`] whose bits are set (the nimbers of options seen on the
+    /// way).
+    Not(u64),
+}
+
+/// The options of a component: the nimbers of those whose nimber is known,
+/// and the others, lightest first.
+pub(crate) struct Options<C> {
+    reachable: NimberSet,
+    open: Vec<Vec<C>>,
 }
 
 /// The option nimbers seen while looking for one equal to the target.
@@ -209,7 +241,7 @@ impl<C: Component> Search<'_, C> {
         let Some(claim) = self.enter(key, force) else {
             return Ok(None);
         };
-        let nimber = self.mex(part, key, excluded, stop, depth)?;
+        let nimber = self.mex(part, key, excluded, part.nimber_bound(), stop, depth)?;
         drop(claim);
         self.eval.publish(part, key, nimber);
         Ok(Some(nimber))
@@ -235,19 +267,28 @@ impl<C: Component> Search<'_, C> {
             Some(Known::Excluded(mask)) => mask,
             _ => 0,
         };
+        let bound = part.nimber_bound();
+        if target > bound {
+            return Ok(Some(false));
+        }
         let Some(claim) = self.enter(key, force) else {
             return Ok(None);
         };
-        let verdict = self.decide(part, key, target, excluded, stop, depth)?;
+        let verdict = self.decide(part, key, target, excluded, bound, stop, depth)?;
         drop(claim);
         Ok(Some(match verdict {
             Verdict::Nimber(nimber) => {
                 eval.publish(part, key, nimber);
                 nimber == target
             }
-            Verdict::Not(mut excluded) => {
-                excluded.insert(target);
-                eval.cache.exclude(key, excluded.low_bits());
+            Verdict::Not(seen) => {
+                let target = if target < EXCLUDABLE { 1 << target } else { 0 };
+                let excluded = eval.cache.exclude(key, seen | target);
+                // The values excluded so far may leave only one up to the
+                // bound.
+                if let Some(nimber) = only_candidate(excluded, bound) {
+                    eval.publish(part, key, nimber);
+                }
                 false
             }
         }))
@@ -268,115 +309,194 @@ impl<C: Component> Search<'_, C> {
         Some(claim)
     }
 
-    /// The exact nimber of `part`, which is not any value in `excluded`.
-    /// Showing that no option has the nimber needs every option, so they are
-    /// built once; values below it only need one witness each.
+    /// The exact nimber of `part`, which is at most `bound` and not any value
+    /// in `excluded`. Showing that no option has the nimber needs every
+    /// option, so they are built once; values below it only need one witness
+    /// each.
     fn mex(
         &self,
         part: &C,
         key: C::Key,
         excluded: u64,
+        bound: usize,
         stop: &Stop,
         depth: usize,
     ) -> Result<usize, Cancelled> {
         let eval = self.eval;
-        if excluded & 1 == 0 && part.is_zero_by_symmetry() {
-            eval.stats.symmetric.fetch_add(1, Ordering::Relaxed);
-            return Ok(0);
-        }
-        let mut reachable = NimberSet::default();
-        let mut open = Vec::new();
-        part.visit_options(&mut |option| {
-            match self.value(&option) {
-                Some(nimber) => reachable.insert(nimber),
-                None => open.push(option),
+        let options = match self.kept(key) {
+            Some(options) => options,
+            None => {
+                if excluded & 1 == 0 && part.is_zero_by_symmetry() {
+                    eval.stats.symmetric.fetch_add(1, Ordering::Relaxed);
+                    return Ok(0);
+                }
+                let mut reachable = NimberSet::default();
+                let mut open = Vec::new();
+                part.visit_options(&mut |option| {
+                    match self.value(&option) {
+                        Some(nimber) => reachable.insert(nimber),
+                        None => open.push(option),
+                    }
+                    ControlFlow::Continue(())
+                });
+                self.expanded(reachable, open)
             }
-            ControlFlow::Continue(())
-        });
-        eval.stats.expanded.fetch_add(1, Ordering::Relaxed);
-        open.sort_by_cached_key(|option| option.iter().map(C::weight).max());
-        for value in 0.. {
-            if reachable.contains(value) || Known::Excluded(excluded).is(value).is_some() {
-                continue;
-            }
-            if !self.any(&open, value, stop, depth + 1)? {
-                return Ok(value);
-            }
-            // Keep what was learnt in case the search is cancelled.
-            if value < EXCLUDABLE {
-                eval.cache.exclude(key, 1 << value);
-            }
-        }
-        unreachable!("a nimber is found before the values run out")
+        };
+        self.lowest(key, &options, excluded, bound, stop, depth)
     }
 
     /// Whether `part` has nimber `target`, which it is not known not to have;
-    /// nor is it any value in `excluded`.
+    /// its nimber is at most `bound`, which the target does not exceed, and
+    /// not any value in `excluded`.
+    #[allow(clippy::too_many_arguments)]
     fn decide(
         &self,
         part: &C,
         key: C::Key,
         target: usize,
         excluded: u64,
+        bound: usize,
         stop: &Stop,
         depth: usize,
     ) -> Result<Verdict, Cancelled> {
         let eval = self.eval;
-        // Every option nimber seen is a value the nimber is not.
-        let mut seen = Seen {
-            target,
-            reachable: NimberSet::default(),
-            hit: false,
-        };
-        // Most positions are settled by an option that is already cached.
-        // Look at the options that may be cached first: the others need not
-        // even be built.
-        part.visit_options_where(
-            &|invariant| eval.invariants.contains(&invariant),
-            &mut |option| seen.note(self.value(&option)),
-        );
-        if seen.hit {
-            return Ok(Verdict::Not(seen.reachable));
-        }
-        if excluded & 1 == 0 && part.is_zero_by_symmetry() {
-            eval.stats.symmetric.fetch_add(1, Ordering::Relaxed);
-            return Ok(Verdict::Nimber(0));
-        }
-
-        let mut open = Vec::new();
-        part.visit_options(&mut |option| {
-            let value = self.value(&option);
-            if value.is_none() {
-                open.push(option);
+        let options = match self.kept(key) {
+            Some(options) => options,
+            None => {
+                // Every option nimber seen is a value the nimber is not.
+                let mut seen = Seen {
+                    target,
+                    reachable: NimberSet::default(),
+                    hit: false,
+                };
+                // Most positions are settled by an option that is already
+                // cached. Look at the options that may be cached first: the
+                // others need not even be built.
+                part.visit_options_where(
+                    &|invariant| eval.invariants.contains(&invariant),
+                    &mut |option| seen.note(self.value(&option)),
+                );
+                if seen.hit {
+                    return Ok(Verdict::Not(seen.reachable.low_bits()));
+                }
+                if excluded & 1 == 0 && part.is_zero_by_symmetry() {
+                    eval.stats.symmetric.fetch_add(1, Ordering::Relaxed);
+                    return Ok(Verdict::Nimber(0));
+                }
+                let mut open = Vec::new();
+                part.visit_options(&mut |option| {
+                    let value = self.value(&option);
+                    if value.is_none() {
+                        open.push(option);
+                    }
+                    seen.note(value)
+                });
+                if seen.hit {
+                    return Ok(Verdict::Not(seen.reachable.low_bits()));
+                }
+                self.expanded(seen.reachable, open)
             }
-            seen.note(value)
-        });
-        if seen.hit {
-            return Ok(Verdict::Not(seen.reachable));
-        }
-        eval.stats.expanded.fetch_add(1, Ordering::Relaxed);
-        // Is an open option the target? Lightest first.
-        open.sort_by_cached_key(|option| option.iter().map(C::weight).max());
-        let reachable = seen.reachable;
-        if self.any(&open, target, stop, depth + 1)? {
-            return Ok(Verdict::Not(reachable));
+        };
+        // Is an option the target? The nimber is at most the bound, so a
+        // target at the bound needs no proof that no option has it.
+        if options.reachable.contains(target)
+            || target < bound && self.any(&options.open, target, stop, depth + 1)?
+        {
+            // The position stays undecided: questions about other values
+            // are likely to follow, so keep its options for them.
+            let seen = options.reachable.low_bits();
+            if options.open.len() <= KEPT_OPTIONS {
+                eval.kept.put(key, options);
+            }
+            return Ok(Verdict::Not(seen));
         }
         // No option has the target, so the nimber is the smallest value that
-        // no option has, if that is below the target. Values are tried in
-        // order, so all smaller ones are reachable by then: a value the
-        // nimber is known not to be is reachable too.
-        for value in 0..target {
-            if reachable.contains(value) || Known::Excluded(excluded).is(value).is_some() {
+        // no option has, if that is below the target.
+        let nimber = self.lowest(key, &options, excluded, target, stop, depth)?;
+        Ok(Verdict::Nimber(nimber))
+    }
+
+    /// The options of a component that was just expanded.
+    fn expanded(&self, reachable: NimberSet, mut open: Vec<Vec<C>>) -> Options<C> {
+        self.eval.stats.expanded.fetch_add(1, Ordering::Relaxed);
+        open.sort_by_cached_key(|option| option.iter().map(C::weight).max());
+        Options { reachable, open }
+    }
+
+    /// The options of a component kept by an earlier search that left it
+    /// undecided, brought up to date with the cache.
+    fn kept(&self, key: C::Key) -> Option<Options<C>> {
+        let Options {
+            mut reachable,
+            mut open,
+        } = self.eval.kept.take(&key)?;
+        open.retain(|option| match self.value(option) {
+            Some(nimber) => {
+                reachable.insert(nimber);
+                false
+            }
+            None => true,
+        });
+        Some(Options { reachable, open })
+    }
+
+    /// The smallest value below `limit` that no option has, or `limit` if
+    /// every value below it is the nimber of an option.
+    ///
+    /// Values are tried in order, so all smaller ones are reachable by then:
+    /// a value the nimber is known not to be (`excluded`) is reachable too.
+    fn lowest(
+        &self,
+        key: C::Key,
+        options: &Options<C>,
+        excluded: u64,
+        limit: usize,
+        stop: &Stop,
+        depth: usize,
+    ) -> Result<usize, Cancelled> {
+        for value in 0..limit {
+            if options.reachable.contains(value) || Known::Excluded(excluded).is(value).is_some() {
                 continue;
             }
-            if !self.any(&open, value, stop, depth + 1)? {
-                return Ok(Verdict::Nimber(value));
+            if !self.any(&options.open, value, stop, depth + 1)? {
+                return Ok(value);
             }
+            // Keep what was learnt in case the search is cancelled.
             if value < EXCLUDABLE {
-                eval.cache.exclude(key, 1 << value);
+                self.eval.cache.exclude(key, 1 << value);
             }
         }
-        Ok(Verdict::Nimber(target))
+        Ok(limit)
+    }
+
+    /// Whether `option` is certified to have nimber `target` without a
+    /// search: its parts with known nimbers add up to the target and the one
+    /// that is left, if any, has a mirror strategy.
+    fn mirrored(&self, option: &[C], mut target: usize) -> bool {
+        let eval = self.eval;
+        let mut open = None;
+        for part in option {
+            if let Some(nimber) = part.known_nimber() {
+                target ^= nimber;
+                continue;
+            }
+            let key = part.key();
+            match eval.cache.known(&key) {
+                Some(Known::Nimber(nimber)) => target ^= nimber,
+                Some(Known::Excluded(mask)) if mask & 1 == 1 => return false,
+                _ if open.is_some() => return false,
+                _ => open = Some((part, key)),
+            }
+        }
+        target == 0
+            && open.is_none_or(|(part, key)| {
+                let mirror = part.is_zero_by_symmetry();
+                if mirror {
+                    eval.stats.symmetric.fetch_add(1, Ordering::Relaxed);
+                    eval.publish(part, key, 0);
+                }
+                mirror
+            })
     }
 
     /// Whether one of `options` has nimber `target`, stopping at the first.
@@ -387,6 +507,9 @@ impl<C: Component> Search<'_, C> {
         stop: &Stop,
         depth: usize,
     ) -> Result<bool, Cancelled> {
+        if depth <= LOOKAHEAD && options.iter().any(|option| self.mirrored(option, target)) {
+            return Ok(true);
+        }
         let eldest = options.len().min(ELDEST);
         for option in &options[..eldest] {
             if self

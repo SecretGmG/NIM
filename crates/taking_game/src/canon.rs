@@ -87,18 +87,7 @@ pub(crate) fn parts(lines: &[Nodes], grids: bool) -> Vec<Part> {
             "a connected part has {} lines; at most {MAX_LINES} are supported",
             component.len()
         );
-        let mut through = [0 as Lines; crate::MAX_NODES];
-        for (i, &line) in component.iter().enumerate() {
-            nodes_iter(line).for_each(|node| through[node] |= 1 << i);
-        }
-        let nodes = component.iter().fold(0, |nodes, line| nodes | line);
-        let mut classes: Vec<Class> = nodes_iter(nodes)
-            .map(|node| Class {
-                lines: through[node],
-                count: 1,
-            })
-            .collect();
-        merge_twins(&mut classes);
+        let classes = component_classes(&component);
         let grid = grids
             .then(|| grid::from_classes(component.len(), &classes))
             .flatten();
@@ -108,8 +97,26 @@ pub(crate) fn parts(lines: &[Nodes], grids: bool) -> Vec<Part> {
     parts
 }
 
+/// The twin classes of the nodes of labelled `lines` (at most 128), over
+/// lines numbered as in `lines`, sorted by lines.
+pub(crate) fn component_classes(lines: &[Nodes]) -> Vec<Class> {
+    let mut through = [0 as Lines; crate::MAX_NODES];
+    for (i, &line) in lines.iter().enumerate() {
+        nodes_iter(line).for_each(|node| through[node] |= 1 << i);
+    }
+    let nodes = lines.iter().fold(0, |nodes, line| nodes | line);
+    let mut classes: Vec<Class> = nodes_iter(nodes)
+        .map(|node| Class {
+            lines: through[node],
+            count: 1,
+        })
+        .collect();
+    merge_twins(&mut classes);
+    classes
+}
+
 /// Splits lines into connected components.
-fn labelled_components(mut lines: Vec<Nodes>) -> Vec<Vec<Nodes>> {
+pub(crate) fn labelled_components(mut lines: Vec<Nodes>) -> Vec<Vec<Nodes>> {
     let mut components = Vec::new();
     while let Some(first) = lines.pop() {
         let mut nodes = first;

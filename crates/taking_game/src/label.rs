@@ -64,15 +64,15 @@ pub(crate) fn stable_colours(m: usize, classes: &[Class]) -> (Vec<u64>, Vec<u64>
 /// ordered partition of the lines they induce. Equal structure gives equal
 /// colours; hash collisions can only merge colour classes, never split them.
 #[derive(Default)]
-struct Frame {
-    lines: Vec<u64>,
-    classes: Vec<u64>,
+pub(crate) struct Frame {
+    pub(crate) lines: Vec<u64>,
+    pub(crate) classes: Vec<u64>,
     /// The lines in partition order, as the colour's high bits above the
     /// line. Cells keep their order as they split; within a cell, lines are
     /// sorted by colour.
     order: Vec<u64>,
     /// The positions in `order` where cells start.
-    starts: u128,
+    pub(crate) starts: u128,
     /// Mixed colours, scratch space for refinement.
     mixed: Vec<u64>,
 }
@@ -82,16 +82,17 @@ const LINE_BITS: u32 = 7;
 const LINE_MASK: u64 = (1 << LINE_BITS) - 1;
 
 impl Frame {
-    fn line(&self, position: usize) -> u8 {
+    /// The line at `position` of the partition order.
+    pub(crate) fn line(&self, position: usize) -> u8 {
         (self.order[position] & LINE_MASK) as u8
     }
 
-    fn cells(&self) -> usize {
+    pub(crate) fn cells(&self) -> usize {
         self.starts.count_ones() as usize
     }
 
     /// Splits `line` off its cell, to the front, and recolours it.
-    fn individualise(&mut self, line: u8) {
+    pub(crate) fn individualise(&mut self, line: u8) {
         let position = self
             .order
             .iter()
@@ -115,23 +116,55 @@ fn cell_end(starts: u128, start: usize, m: usize) -> usize {
     }
 }
 
+/// What happened to a leaf of the search, for a [`Watch`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Outcome {
+    /// The first leaf.
+    First,
+    /// Encodes like the first leaf: an automorphism. If it maps the first
+    /// path's branches onto this path down to the given depth, the search
+    /// jumps back there.
+    LikeFirst(Option<usize>),
+    /// Smaller than the best leaf so far.
+    Better,
+    /// Encodes like the best leaf so far: an automorphism.
+    LikeBest,
+    /// Larger than the best leaf so far.
+    Worse,
+}
+
+/// Watches the search of a [`Labeller`]. Every method does nothing by
+/// default, and `()` watches nothing at no cost.
+pub(crate) trait Watch {
+    /// A complete order of the lines was reached along `path`.
+    fn leaf(&mut self, _path: &[u8], _leaf: &Leaf, _outcome: Outcome) {}
+    /// A swap of two lines was found to be an automorphism.
+    fn swap(&mut self, _gamma: &[u8]) {}
+    /// At the node after `path`, `line` was not explored: the automorphisms
+    /// known so far that fix every line of `path` map it to a line of
+    /// `explored`.
+    fn skip(&mut self, _path: &[u8], _line: u8, _explored: &[u8], _automorphisms: &[Vec<u8>]) {}
+}
+
+impl Watch for () {}
+
 /// A complete order of the lines and the encoding it gives.
 #[derive(Default)]
-struct Leaf {
-    encoded: Vec<u64>,
-    order: Vec<u8>,
+pub(crate) struct Leaf {
+    pub(crate) encoded: Vec<u64>,
+    pub(crate) order: Vec<u8>,
 }
 
 /// Reusable state of the search, so that labelling allocates nothing.
 #[derive(Default)]
-struct Labeller {
+pub(crate) struct Labeller {
     m: usize,
     /// The classes, sorted by lines, and the classes on each line.
-    classes: Vec<Class>,
-    on: Vec<u128>,
+    pub(crate) classes: Vec<Class>,
+    pub(crate) on: Vec<u128>,
     width: usize,
     /// One frame per depth of the current path.
-    frames: Vec<Frame>,
+    pub(crate) frames: Vec<Frame>,
     /// Lines individualised on the way to the current node.
     path: Vec<u8>,
     /// The path to the first leaf, and that leaf.
@@ -140,10 +173,10 @@ struct Labeller {
     /// The smallest leaf so far, unless that is the first.
     best: Leaf,
     best_is_first: bool,
-    automorphisms: Vec<Vec<u8>>,
-    leaves: usize,
+    pub(crate) automorphisms: Vec<Vec<u8>>,
+    pub(crate) leaves: usize,
     /// Scratch space for encoding a leaf.
-    leaf: Leaf,
+    pub(crate) leaf: Leaf,
     packed: Vec<u128>,
     packed64: Vec<u64>,
     relabelled: Vec<Class>,
@@ -152,6 +185,13 @@ struct Labeller {
 impl Labeller {
     /// Sets up the search for a shape and refines the root.
     fn load(&mut self, m: usize, classes: &[Class]) {
+        self.prepare(m, classes);
+        refine(&self.classes, &self.on, &mut self.frames[0], false);
+    }
+
+    /// Sets up the search for a shape, with the root coloured but not yet
+    /// refined.
+    pub(crate) fn prepare(&mut self, m: usize, classes: &[Class]) {
         self.m = m;
         self.classes.clear();
         self.classes.extend_from_slice(classes);
@@ -178,10 +218,14 @@ impl Labeller {
         root.order.clear();
         root.order.extend(0..m as u64);
         root.starts = 1;
-        refine(&self.classes, &self.on, root, false);
     }
 
-    fn search(&mut self, m: usize, classes: &[Class]) {
+    pub(crate) fn search(&mut self, m: usize, classes: &[Class]) {
+        self.search_watched(m, classes, &mut ());
+    }
+
+    /// [`Labeller::search`], reporting to `watch` on the way.
+    pub(crate) fn search_watched(&mut self, m: usize, classes: &[Class], watch: &mut impl Watch) {
         self.load(m, classes);
         self.path.clear();
         self.first_path.clear();
@@ -189,7 +233,7 @@ impl Labeller {
         self.best_is_first = true;
         self.automorphisms.clear();
         self.leaves = 0;
-        self.node(0, true);
+        self.node(0, true, watch);
     }
 
     /// Explores the subtree below the node at `depth` of the current path.
@@ -200,48 +244,34 @@ impl Labeller {
     /// lines of a cell swap with each other, every order of them encodes the
     /// same, so the order by label is as good as any. Whether a cell swaps
     /// does not depend on labels, so the tree stays label independent.
-    fn node(&mut self, depth: usize, first: bool) -> Option<usize> {
+    fn node(&mut self, depth: usize, first: bool, watch: &mut impl Watch) -> Option<usize> {
         let m = self.m;
         let frame = &self.frames[depth];
         // Refinement splits off at least the individualised line, so the
         // depth bound only matters after a hash collision.
         if frame.cells() == m || depth >= m {
-            return self.leaf(depth);
+            return self.leaf(depth, watch);
         }
         let mut lines = [0u8; MAX_LINES];
         for (i, line) in lines[..m].iter_mut().enumerate() {
             *line = frame.line(i);
         }
         let starts = frame.starts;
-        // The smallest cell whose lines do not all swap.
-        let mut target: Option<(usize, usize)> = None;
-        let mut start = 0;
-        while start < m {
-            let end = cell_end(starts, start, m);
-            let cell = &lines[start..end];
-            if cell.len() > 1
-                && target.is_none_or(|(s, e)| cell.len() < e - s)
-                && !cell[1..].iter().all(|&b| self.swaps(cell[0], b))
-            {
-                target = Some((start, end));
-            }
-            start = end;
-        }
-        let Some((start, end)) = target else {
+        let Some((start, end)) = self.target(&lines[..m], starts) else {
             if first {
                 // Record the swaps for move generation.
                 let mut start = 0;
                 while start < m {
                     let end = cell_end(starts, start, m);
-                    self.find_swaps(&lines[start..end]);
+                    self.find_swaps(&lines[start..end], watch);
                     start = end;
                 }
             }
-            return self.leaf(depth);
+            return self.leaf(depth, watch);
         };
         let cell = &lines[start..end];
         if first {
-            self.find_swaps(cell);
+            self.find_swaps(cell, watch);
         }
 
         let mut explored = [0u8; MAX_LINES];
@@ -251,6 +281,12 @@ impl Labeller {
                 break;
             }
             if first && self.equivalent(line, &explored[..explored_len], depth) {
+                watch.skip(
+                    &self.path,
+                    line,
+                    &explored[..explored_len],
+                    &self.automorphisms,
+                );
                 continue;
             }
             let on_first_path = first && explored_len == 0;
@@ -270,7 +306,7 @@ impl Labeller {
             if on_first_path {
                 self.first_path.push(line);
             }
-            let jump = self.node(depth + 1, on_first_path);
+            let jump = self.node(depth + 1, on_first_path, watch);
             self.path.pop();
             explored[explored_len] = line;
             explored_len += 1;
@@ -283,14 +319,36 @@ impl Labeller {
         None
     }
 
+    /// The cell to branch on, given the lines in partition order and where
+    /// cells start: the smallest cell whose lines do not all swap.
+    #[inline]
+    pub(crate) fn target(&self, lines: &[u8], starts: u128) -> Option<(usize, usize)> {
+        let m = lines.len();
+        let mut target: Option<(usize, usize)> = None;
+        let mut start = 0;
+        while start < m {
+            let end = cell_end(starts, start, m);
+            let cell = &lines[start..end];
+            if cell.len() > 1
+                && target.is_none_or(|(s, e)| cell.len() < e - s)
+                && !cell[1..].iter().all(|&b| self.swaps(cell[0], b))
+            {
+                target = Some((start, end));
+            }
+            start = end;
+        }
+        target
+    }
+
     /// Records every swap of `cell[0]` with another line of `cell` that is
     /// an automorphism. Such swaps fix all other lines, in particular the
     /// path so far, so they prune this node's children right away.
-    fn find_swaps(&mut self, cell: &[u8]) {
+    fn find_swaps(&mut self, cell: &[u8], watch: &mut impl Watch) {
         for &b in cell.iter().skip(1) {
             if self.swaps(cell[0], b) {
                 let mut gamma: Vec<u8> = (0..self.m as u8).collect();
                 gamma.swap(cell[0] as usize, b as usize);
+                watch.swap(&gamma);
                 self.automorphisms.push(gamma);
             }
         }
@@ -333,7 +391,7 @@ impl Labeller {
         explored.iter().any(|&e| find(orbits, e) == orbit)
     }
 
-    fn best(&self) -> &Leaf {
+    pub(crate) fn best(&self) -> &Leaf {
         if self.best_is_first {
             &self.first
         } else {
@@ -341,7 +399,7 @@ impl Labeller {
         }
     }
 
-    fn leaf(&mut self, depth: usize) -> Option<usize> {
+    fn leaf(&mut self, depth: usize, watch: &mut impl Watch) -> Option<usize> {
         self.leaves += 1;
         let frame = &self.frames[depth];
         self.leaf.order.clear();
@@ -349,6 +407,7 @@ impl Labeller {
         self.encode();
         if self.first.encoded.is_empty() {
             std::mem::swap(&mut self.first, &mut self.leaf);
+            watch.leaf(&self.path, &self.first, Outcome::First);
             return None;
         }
         if self.leaf.encoded == self.first.encoded {
@@ -364,25 +423,29 @@ impl Labeller {
                 .count();
             let repeats = (0..=common).all(|i| gamma[self.first_path[i] as usize] == self.path[i]);
             self.automorphisms.push(gamma);
-            return repeats.then_some(common);
+            let jump = repeats.then_some(common);
+            watch.leaf(&self.path, &self.leaf, Outcome::LikeFirst(jump));
+            return jump;
         }
         match self.leaf.encoded.cmp(&self.best().encoded) {
             std::cmp::Ordering::Less => {
                 std::mem::swap(&mut self.best, &mut self.leaf);
                 self.best_is_first = false;
+                watch.leaf(&self.path, &self.best, Outcome::Better);
             }
             std::cmp::Ordering::Equal => {
                 let gamma = mapping(&self.best().order, &self.leaf.order);
                 self.automorphisms.push(gamma);
+                watch.leaf(&self.path, &self.leaf, Outcome::LikeBest);
             }
-            std::cmp::Ordering::Greater => {}
+            std::cmp::Ordering::Greater => watch.leaf(&self.path, &self.leaf, Outcome::Worse),
         }
         None
     }
 
     /// Encodes the shape with its lines in `self.leaf.order` into
     /// `self.leaf.encoded`.
-    fn encode(&mut self) {
+    pub(crate) fn encode(&mut self) {
         let mut rank = [0u8; MAX_LINES];
         for (position, &line) in self.leaf.order.iter().enumerate() {
             rank[line as usize] = position as u8;
@@ -440,6 +503,23 @@ impl Labeller {
 /// their classes, and splits every cell by the new colours. Once a round
 /// splits nothing, no later round would.
 fn refine(classes: &[Class], on: &[u128], frame: &mut Frame, from_lines: bool) {
+    // With uniform lines, the first recolouring of the classes adds nothing.
+    let mut recolour_classes = from_lines;
+    while !refine_round(classes, on, frame, recolour_classes) {
+        recolour_classes = true;
+    }
+}
+
+/// One round of [`refine`], recolouring the classes first only if
+/// `recolour_classes`. Returns whether refinement is done: the round split
+/// nothing, or every line is in a cell of its own.
+#[inline]
+pub(crate) fn refine_round(
+    classes: &[Class],
+    on: &[u128],
+    frame: &mut Frame,
+    recolour_classes: bool,
+) -> bool {
     let m = on.len();
     let Frame {
         lines,
@@ -448,56 +528,49 @@ fn refine(classes: &[Class], on: &[u128], frame: &mut Frame, from_lines: bool) {
         starts,
         mixed,
     } = frame;
-    // With uniform lines, the first recolouring of the classes adds nothing.
-    let mut recolour_classes = from_lines;
-    loop {
-        if recolour_classes {
-            mixed.clear();
-            mixed.extend(lines.iter().map(|&key| mix(key)));
-            for (key, class) in class_keys.iter_mut().zip(classes) {
-                *key = nodes_iter(class.lines).fold(mix(*key ^ 0xc1a5), |acc, line| {
-                    acc.wrapping_add(mixed[line])
-                });
-            }
-        }
-        recolour_classes = true;
+    if recolour_classes {
         mixed.clear();
-        mixed.extend(class_keys.iter().map(|&key| mix(key)));
-        for (key, &on) in lines.iter_mut().zip(on) {
-            *key = nodes_iter(on).fold(mix(*key ^ 0x11e5), |acc, class| {
-                acc.wrapping_add(mixed[class])
+        mixed.extend(lines.iter().map(|&key| mix(key)));
+        for (key, class) in class_keys.iter_mut().zip(classes) {
+            *key = nodes_iter(class.lines).fold(mix(*key ^ 0xc1a5), |acc, line| {
+                acc.wrapping_add(mixed[line])
             });
         }
+    }
+    mixed.clear();
+    mixed.extend(class_keys.iter().map(|&key| mix(key)));
+    for (key, &on) in lines.iter_mut().zip(on) {
+        *key = nodes_iter(on).fold(mix(*key ^ 0x11e5), |acc, class| {
+            acc.wrapping_add(mixed[class])
+        });
+    }
 
-        let cells = starts.count_ones();
-        let mut start = 0;
-        while start < m {
-            let end = cell_end(*starts, start, m);
-            if end - start > 1 {
-                let cell = &mut order[start..end];
-                for entry in cell.iter_mut() {
-                    let line = *entry & LINE_MASK;
-                    *entry = lines[line as usize] & !LINE_MASK | line;
-                }
-                cell.sort_unstable();
-                for i in 1..cell.len() {
-                    if cell[i] >> LINE_BITS != cell[i - 1] >> LINE_BITS {
-                        *starts |= 1 << (start + i);
-                    }
+    let cells = starts.count_ones();
+    let mut start = 0;
+    while start < m {
+        let end = cell_end(*starts, start, m);
+        if end - start > 1 {
+            let cell = &mut order[start..end];
+            for entry in cell.iter_mut() {
+                let line = *entry & LINE_MASK;
+                *entry = lines[line as usize] & !LINE_MASK | line;
+            }
+            cell.sort_unstable();
+            for i in 1..cell.len() {
+                if cell[i] >> LINE_BITS != cell[i - 1] >> LINE_BITS {
+                    *starts |= 1 << (start + i);
                 }
             }
-            start = end;
         }
-        let refined = starts.count_ones();
-        if refined as usize == m || refined == cells {
-            return;
-        }
+        start = end;
     }
+    let refined = starts.count_ones();
+    refined as usize == m || refined == cells
 }
 
 /// The permutation taking the line at each position of `from` to the line
 /// at the same position of `to`.
-fn mapping(from: &[u8], to: &[u8]) -> Vec<u8> {
+pub(crate) fn mapping(from: &[u8], to: &[u8]) -> Vec<u8> {
     let mut gamma = vec![0u8; from.len()];
     for (&a, &b) in from.iter().zip(to) {
         gamma[a as usize] = b;

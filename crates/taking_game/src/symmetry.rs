@@ -13,20 +13,58 @@ const BUDGET: usize = 4096;
 const UNMAPPED: u8 = u8::MAX;
 
 /// Whether `shape` has a mirror strategy.
+pub(crate) fn has_mirror(shape: &Shape) -> bool {
+    find_mirror(shape, &mut ()).is_ok()
+}
+
+/// Why [`find_mirror`] found no mirror strategy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Refusal {
+    OddLines,
+    OddClasses,
+    /// A colour class of lines has odd size.
+    OddLineColour,
+    /// A colour class of twin classes has odd size.
+    OddClassColour,
+    /// The search ended without a pairing.
+    NotFound,
+    /// The search used up its budget.
+    GaveUp,
+}
+
+/// Watches the search of [`find_mirror`]: the pairs of classes it tries,
+/// and whether a pair contradicts the lines or is undone after the rest of
+/// the search failed below it. `()` watches nothing.
+pub(crate) trait Trace {
+    fn tried(&mut self, _class: usize, _partner: usize) {}
+    fn clash(&mut self, _class: usize, _partner: usize) {}
+    fn undone(&mut self, _class: usize, _partner: usize) {}
+}
+
+impl Trace for () {}
+
+/// A mirror strategy of `shape` as the partner of every class, or why none
+/// was found.
 ///
 /// Twins lie on the same lines, so σ never maps a node to its twin; it maps
 /// whole twin classes onto equally large classes. The search therefore runs
 /// on classes, as the nodes of a hypergraph whose lines are sets of classes.
-pub(crate) fn has_mirror(shape: &Shape) -> bool {
+pub(crate) fn find_mirror(shape: &Shape, trace: &mut impl Trace) -> Result<Vec<u8>, Refusal> {
     let k = shape.classes.len();
-    if shape.lines % 2 == 1 || k % 2 == 1 {
-        return false;
+    if shape.lines % 2 == 1 {
+        return Err(Refusal::OddLines);
+    }
+    if k % 2 == 1 {
+        return Err(Refusal::OddClasses);
     }
     // σ preserves colours (which include class sizes) and pairs up distinct
     // lines and classes, so every colour class must have even size.
     let (line_colours, class_colours, lines) = stable_colours(shape.lines, &shape.classes);
-    if !classes_are_even(&line_colours) || !classes_are_even(&class_colours) {
-        return false;
+    if !classes_are_even(&line_colours) {
+        return Err(Refusal::OddLineColour);
+    }
+    if !classes_are_even(&class_colours) {
+        return Err(Refusal::OddClassColour);
     }
     let lines = &lines;
     let mut neighbours = vec![0u128; k];
@@ -48,8 +86,15 @@ pub(crate) fn has_mirror(shape: &Shape) -> bool {
         lines_through,
         map: vec![UNMAPPED; k],
         budget: BUDGET,
+        trace,
     };
-    search.extend()
+    if search.extend() {
+        Ok(search.map)
+    } else if search.budget == 0 {
+        Err(Refusal::GaveUp)
+    } else {
+        Err(Refusal::NotFound)
+    }
 }
 
 fn classes_are_even(colors: &[u64]) -> bool {
@@ -60,7 +105,7 @@ fn classes_are_even(colors: &[u64]) -> bool {
         .all(|class| class.len() % 2 == 0)
 }
 
-struct Search<'a> {
+struct Search<'a, T> {
     lines: &'a [u128],
     sorted: Vec<u128>,
     colors: Vec<u64>,
@@ -68,9 +113,10 @@ struct Search<'a> {
     lines_through: Vec<Vec<usize>>,
     map: Vec<u8>,
     budget: usize,
+    trace: &'a mut T,
 }
 
-impl Search<'_> {
+impl<T: Trace> Search<'_, T> {
     fn extend(&mut self) -> bool {
         let Some(node) = self.map.iter().position(|&m| m == UNMAPPED) else {
             return true;
@@ -88,8 +134,13 @@ impl Search<'_> {
             self.budget -= 1;
             self.map[node] = partner as u8;
             self.map[partner] = node as u8;
-            if self.consistent(node) && self.consistent(partner) && self.extend() {
+            self.trace.tried(node, partner);
+            if !(self.consistent(node) && self.consistent(partner)) {
+                self.trace.clash(node, partner);
+            } else if self.extend() {
                 return true;
+            } else {
+                self.trace.undone(node, partner);
             }
             self.map[node] = UNMAPPED;
             self.map[partner] = UNMAPPED;
@@ -202,8 +253,26 @@ mod tests {
                 let lines = part.lines();
                 if has_mirror(&part.shape()) {
                     found += 1;
+                    assert_eq!(part.node_count() % 2, 0, "{part:?}");
                     let nimbers = brute_force(part.node_count() as usize, &lines);
                     assert_eq!(nimbers[nimbers.len() - 1], 0, "{part:?}");
+                }
+            }
+        }
+        assert!(found > 100, "only {found} mirrors found");
+    }
+
+    #[test]
+    fn mirrors_pair_up_the_nodes() {
+        // `Part::is_zero_by_symmetry` only looks for a mirror in parts with an
+        // even number of nodes.
+        let board = Builder::rect(3, 4).build();
+        let mut found = 0;
+        for take in 0..1 << 12 {
+            for part in board.play(take).parts() {
+                if has_mirror(&part.shape()) {
+                    found += 1;
+                    assert_eq!(part.node_count() % 2, 0, "{part:?}");
                 }
             }
         }

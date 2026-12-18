@@ -17,10 +17,13 @@
 //!   [`weighted_parts`].
 //! * [`analysis`] ranks the moves of a position for bots and hints.
 //! * [`Builder`] constructs well-known families of games.
+//! * [`explain`] reruns the labelling and the symmetry search step by step,
+//!   for texts that teach them.
 
 pub mod analysis;
 mod builder;
 mod canon;
+pub mod explain;
 mod grid;
 mod label;
 mod part;

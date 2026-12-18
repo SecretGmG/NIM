@@ -201,6 +201,11 @@ impl<M: Matrix> Grid<M> {
         Self(settle(matrix).min(settle(matrix.transpose())))
     }
 
+    /// The sorted matrix.
+    pub(crate) fn matrix(self) -> M {
+        self.0
+    }
+
     pub(crate) fn node_count(self) -> u64 {
         u64::from(self.0.count_ones())
     }

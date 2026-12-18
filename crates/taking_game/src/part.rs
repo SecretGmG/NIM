@@ -74,7 +74,6 @@ impl Part {
     }
 
     /// The grid, if this part is one that fits in 8×8.
-    #[cfg(test)]
     pub(crate) fn as_grid(&self) -> Option<Grid<u64>> {
         match self.0 {
             Repr::Grid(grid) => Some(grid),
@@ -375,8 +374,15 @@ impl impartial::Component for Part {
         self.heap_size().map(|size| size as usize)
     }
 
+    fn nimber_bound(&self) -> usize {
+        // Every move takes a node, so no play lasts longer than the node
+        // count, and a nimber never exceeds the length of the longest play.
+        usize::try_from(self.node_count()).unwrap_or(usize::MAX)
+    }
+
     fn is_zero_by_symmetry(&self) -> bool {
-        symmetry::has_mirror(&self.shape())
+        // A mirror strategy pairs every node with another one.
+        self.node_count().is_multiple_of(2) && symmetry::has_mirror(&self.shape())
     }
 }
 

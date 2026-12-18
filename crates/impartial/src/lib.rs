@@ -11,7 +11,9 @@
 //! only examines all options of positions that really have the nimber in
 //! question. Exact nimbers are found by asking for 0, 1, 2, … in turn. All
 //! answers, including values a component was shown not to have, are cached
-//! and shared by all worker threads; see the `search` module for details.
+//! and shared by all worker threads. What a component can certify without a
+//! search (its nimber, an upper bound, a mirror strategy) is used before
+//! searching; see the `search` module for details.
 //!
 //! Every computation can be cancelled through an [`AtomicBool`]; whatever was
 //! decided before cancellation stays cached and is correct.
@@ -28,10 +30,11 @@ use std::{
     sync::atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
+#[cfg(not(target_arch = "wasm32"))]
 use rayon::{ThreadPool, ThreadPoolBuilder};
 
-use cache::{Cache, Set};
-use search::{Search, Stop};
+use cache::{Cache, Recent, Set};
+use search::{Options, Search, Stop};
 
 /// One independent part of an impartial game.
 pub trait Component: Clone + Send + Sync {
@@ -60,6 +63,14 @@ pub trait Component: Clone + Send + Sync {
     /// The nimber, if it is known without searching (for example a heap).
     fn known_nimber(&self) -> Option<usize> {
         None
+    }
+
+    /// An upper bound on the nimber, if the game has a cheap one, such as the
+    /// length of its longest play. It must never be below the nimber: the
+    /// search rejects larger values without searching, and takes the bound
+    /// for the nimber once every smaller value is the nimber of an option.
+    fn nimber_bound(&self) -> usize {
+        usize::MAX
     }
 
     /// A rough measure of how expensive the component is to evaluate, such as
@@ -152,6 +163,8 @@ pub struct Evaluator<C: Component> {
     active: Set<C::Key>,
     /// The invariants of all components whose nimber was computed here.
     invariants: Set<u64>,
+    /// The options of components recently expanded but left undecided.
+    kept: Recent<C::Key, Options<C>>,
     pool: ThreadPool,
     parallel_depth: usize,
     stats: Counters,
@@ -174,6 +187,7 @@ impl<C: Component> Evaluator<C> {
             cache: Cache::new(),
             active: Set::new(),
             invariants: Set::new(),
+            kept: Recent::new(KEPT_LISTS),
             pool: build_pool(threads),
             parallel_depth: default_parallel_depth(threads),
             stats: Counters::default(),
@@ -259,6 +273,7 @@ impl<C: Component> Evaluator<C> {
     pub fn clear(&self) {
         self.cache.clear();
         self.invariants.clear();
+        self.kept.clear();
         let Counters {
             expanded,
             duplicated,
@@ -300,9 +315,14 @@ impl<C: Component> Evaluator<C> {
     }
 }
 
+/// How many option lists of undecided components an evaluator keeps.
+const KEPT_LISTS: usize = 1024;
+
 /// Deep games recurse deeply: give the workers room.
+#[cfg(not(target_arch = "wasm32"))]
 const STACK_SIZE: usize = 64 << 20;
 
+#[cfg(not(target_arch = "wasm32"))]
 fn build_pool(threads: usize) -> ThreadPool {
     ThreadPoolBuilder::new()
         .num_threads(threads.max(1))
@@ -312,8 +332,33 @@ fn build_pool(threads: usize) -> ThreadPool {
         .expect("failed to build the evaluator thread pool")
 }
 
+/// WebAssembly without threads: no pool, everything runs on the caller's
+/// thread and the search stays sequential.
+#[cfg(target_arch = "wasm32")]
+struct ThreadPool;
+
+#[cfg(target_arch = "wasm32")]
+impl ThreadPool {
+    fn install<R>(&self, op: impl FnOnce() -> R) -> R {
+        op()
+    }
+
+    fn current_num_threads(&self) -> usize {
+        1
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn build_pool(_threads: usize) -> ThreadPool {
+    ThreadPool
+}
+
 fn default_parallel_depth(threads: usize) -> usize {
-    if threads <= 1 { 0 } else { usize::MAX }
+    if threads <= 1 || cfg!(target_arch = "wasm32") {
+        0
+    } else {
+        usize::MAX
+    }
 }
 
 /// A growable bit set of reachable nimbers.

@@ -40,4 +40,10 @@ impl Component for Kayles {
     fn known_nimber(&self) -> Option<usize> {
         (self.0 <= 2).then_some(self.0)
     }
+
+    fn nimber_bound(&self) -> usize {
+        // Every move knocks down a pin, so no play lasts more than `n`
+        // moves, and a nimber never exceeds the length of the longest play.
+        self.0
+    }
 }

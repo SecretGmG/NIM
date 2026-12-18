@@ -48,6 +48,19 @@ impl Known {
     }
 }
 
+/// The nimber of a component that is at most `bound` and none of the values
+/// whose bits are set in `excluded`, if that leaves exactly one value (and
+/// `excluded` says anything at all).
+pub(crate) fn only_candidate(excluded: u64, bound: usize) -> Option<usize> {
+    if excluded == 0 || bound >= EXCLUDABLE {
+        return None;
+    }
+    let candidates = !excluded & (u64::MAX >> (63 - bound));
+    candidates
+        .is_power_of_two()
+        .then(|| candidates.trailing_zeros() as usize)
+}
+
 fn shard_index<K: Hash>(key: &K) -> usize {
     // Hash maps index buckets with the low bits and tag them with the top bits
     // of the same hash, so shards are chosen from the middle bits.
@@ -94,17 +107,19 @@ impl<K: Copy + Eq + Hash> Cache<K> {
 
     /// Records that the nimber is none of the values whose bits are set in
     /// `mask` (bits from [`EXCLUDABLE`] on are ignored), unless the nimber is
-    /// known already.
-    pub fn exclude(&self, key: K, mask: u64) {
+    /// known already. Returns all values now recorded as excluded.
+    pub fn exclude(&self, key: K, mask: u64) -> u64 {
         let mask = mask & !EXCLUDED;
         if mask == 0 {
-            return;
+            return 0;
         }
         let mut shard = self.shard(&key);
         let entry = shard.entry(key).or_insert(EXCLUDED);
-        if *entry & EXCLUDED != 0 {
-            *entry |= mask;
+        if *entry & EXCLUDED == 0 {
+            return 0;
         }
+        *entry |= mask;
+        *entry & !EXCLUDED
     }
 
     pub fn publish(&self, key: K, nimber: usize) {
@@ -143,6 +158,48 @@ impl<K: Copy + Eq + Hash> Cache<K> {
             }));
         }
         entries
+    }
+}
+
+/// A table that forgets: a value replaces whatever shares its slot, so the
+/// table holds recent values and never grows.
+pub(crate) struct Recent<K, V> {
+    slots: Box<[Slot<K, V>]>,
+}
+
+type Slot<K, V> = Mutex<Option<(K, V)>>;
+
+impl<K: Copy + Eq + Hash, V> Recent<K, V> {
+    pub fn new(slots: usize) -> Self {
+        Self {
+            slots: (0..slots).map(|_| Mutex::default()).collect(),
+        }
+    }
+
+    fn slot(&self, key: &K) -> MutexGuard<'_, Option<(K, V)>> {
+        lock(&self.slots[FxBuildHasher.hash_one(key) as usize % self.slots.len()])
+    }
+
+    pub fn put(&self, key: K, value: V) {
+        *self.slot(&key) = Some((key, value));
+    }
+
+    /// Removes and returns the value of `key`, if the table still has it.
+    pub fn take(&self, key: &K) -> Option<V> {
+        let mut slot = self.slot(key);
+        match slot.take() {
+            Some((found, value)) if found == *key => Some(value),
+            other => {
+                *slot = other;
+                None
+            }
+        }
+    }
+
+    pub fn clear(&self) {
+        for slot in &self.slots {
+            *lock(slot) = None;
+        }
     }
 }
 
@@ -206,9 +263,9 @@ mod tests {
     fn exclusions_grow_until_the_nimber_is_known() {
         let cache = Cache::new();
         assert_eq!(cache.known(&7), None);
-        cache.exclude(7, 1 << 0);
-        cache.exclude(7, 1 << 2 | 1 << EXCLUDABLE);
-        cache.exclude(8, 0);
+        assert_eq!(cache.exclude(7, 1 << 0), 0b001);
+        assert_eq!(cache.exclude(7, 1 << 2 | 1 << EXCLUDABLE), 0b101);
+        assert_eq!(cache.exclude(8, 0), 0);
         assert_eq!(cache.known(&8), None);
         assert_eq!(cache.known(&7), Some(Known::Excluded(0b101)));
         assert_eq!(cache.known(&7).unwrap().is(2), Some(false));
@@ -218,7 +275,7 @@ mod tests {
         assert!(cache.entries().is_empty());
 
         cache.publish(7, 1);
-        cache.exclude(7, 1 << 1);
+        assert_eq!(cache.exclude(7, 1 << 1), 0);
         assert_eq!(cache.known(&7), Some(Known::Nimber(1)));
         assert_eq!(cache.len(), 1);
         cache.publish(7, 1);
@@ -235,6 +292,43 @@ mod tests {
         let cache = Cache::new();
         cache.publish(1u8, (1 << 62) + 5);
         assert_eq!(cache.get(&1), Some((1 << 62) + 5));
+    }
+
+    #[test]
+    fn bounds_and_exclusions_leave_one_candidate() {
+        assert_eq!(only_candidate(0, 0), None);
+        assert_eq!(only_candidate(0, 1), None);
+        assert_eq!(only_candidate(0b01, 1), Some(1));
+        assert_eq!(only_candidate(0b10, 1), Some(0));
+        assert_eq!(only_candidate(0b1011, 3), Some(2));
+        assert_eq!(only_candidate(0b1011, 4), None);
+        // Excluded values above the bound do not matter.
+        assert_eq!(only_candidate(0b1_0011, 2), Some(2));
+        let all_but_top = (1 << (EXCLUDABLE - 1)) - 1;
+        assert_eq!(
+            only_candidate(all_but_top, EXCLUDABLE - 1),
+            Some(EXCLUDABLE - 1)
+        );
+        // Values from `EXCLUDABLE` on cannot be excluded.
+        assert_eq!(only_candidate(u64::MAX >> 1, EXCLUDABLE), None);
+        assert_eq!(only_candidate(u64::MAX >> 1, usize::MAX), None);
+    }
+
+    #[test]
+    fn recent_values_replace_older_ones() {
+        let recent = Recent::new(1);
+        assert_eq!(recent.take(&1), None);
+        recent.put(1, "one");
+        assert_eq!(recent.take(&2), None);
+        assert_eq!(recent.take(&1), Some("one"));
+        assert_eq!(recent.take(&1), None);
+        recent.put(1, "one");
+        recent.put(2, "two");
+        assert_eq!(recent.take(&1), None);
+        assert_eq!(recent.take(&2), Some("two"));
+        recent.put(2, "two");
+        recent.clear();
+        assert_eq!(recent.take(&2), None);
     }
 
     #[test]
