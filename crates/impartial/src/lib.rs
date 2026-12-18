@@ -34,6 +34,7 @@ use std::{
 use rayon::{ThreadPool, ThreadPoolBuilder};
 
 use cache::{Cache, Recent, Set};
+pub use search::{Instant, Watch};
 use search::{Options, Search, Stop};
 
 /// One independent part of an impartial game.
@@ -226,7 +227,10 @@ impl<C: Component> Evaluator<C> {
         target: usize,
         cancel: &AtomicBool,
     ) -> Result<bool, Cancelled> {
-        let search = Search { eval: self };
+        let search = Search {
+            eval: self,
+            watch: (),
+        };
         self.pool
             .install(|| search.has_nimber(parts, target, &Stop::root(cancel)))
     }
@@ -240,9 +244,33 @@ impl<C: Component> Evaluator<C> {
     /// The nimber of the sum of `parts`, giving up once `cancel` is set.
     /// Everything decided before cancellation stays cached.
     pub fn try_nimber(&self, parts: &[C], cancel: &AtomicBool) -> Result<usize, Cancelled> {
-        let search = Search { eval: self };
+        let search = Search {
+            eval: self,
+            watch: (),
+        };
         self.pool
             .install(|| search.nimber(parts, &Stop::root(cancel)))
+    }
+
+    /// Like [`Self::nimber`], reporting every step of the search to `watch`.
+    /// Unless the watcher allows it ([`Watch::PARALLEL`]), the search runs
+    /// sequentially, so the steps come in one definite order: with an empty
+    /// cache, the same steps as [`Self::nimber`] on an evaluator with one
+    /// thread.
+    pub fn watch_nimber(&self, parts: &[C], watch: &impl Watch<C>) -> usize {
+        let search = Search { eval: self, watch };
+        self.pool
+            .install(|| search.nimber(parts, &Stop::root(&AtomicBool::new(false))))
+            .expect("not cancelled")
+    }
+
+    /// Like [`Self::has_nimber`], reporting every step of the search to
+    /// `watch` (see [`Self::watch_nimber`]).
+    pub fn watch_has_nimber(&self, parts: &[C], target: usize, watch: &impl Watch<C>) -> bool {
+        let search = Search { eval: self, watch };
+        self.pool
+            .install(|| search.has_nimber(parts, target, &Stop::root(&AtomicBool::new(false))))
+            .expect("not cancelled")
     }
 
     /// The nimber of the sum of `parts` if every part is already cached.

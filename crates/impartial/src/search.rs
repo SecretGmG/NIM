@@ -129,11 +129,139 @@ impl Seen {
     }
 }
 
-pub(crate) struct Search<'a, C: Component> {
-    pub eval: &'a Evaluator<C>,
+/// An answer found without searching, reported by [`Watch::instant`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Instant {
+    /// The component knows its own nimber ([`Component::known_nimber`]).
+    Known(usize),
+    /// The cache holds the nimber.
+    Cached(usize),
+    /// The cache holds that the nimber is not the target.
+    Excluded,
+    /// The target is above the bound ([`Component::nimber_bound`]).
+    Bound,
 }
 
-impl<C: Component> Search<'_, C> {
+/// Watches a search step by step (see [`Evaluator::watch_nimber`]). Every
+/// method does nothing by default, and the unwatched search uses `()`, which
+/// compiles to the search without any of these calls.
+///
+/// The steps nest. A question ([`ask`](Self::ask)) about a component ends
+/// with [`instant`](Self::instant) or [`searched`](Self::searched); in
+/// between, the search may list its options, ask whether some option has a
+/// value ([`reach`](Self::reach) … [`reached`](Self::reached)), and that
+/// tries options one by one ([`try_option`](Self::try_option) …
+/// [`tried`](Self::tried)), each of which asks questions about its parts.
+pub trait Watch<C>: Sync {
+    /// Whether the watched search may examine options in parallel. A watcher
+    /// that needs the steps in one definite order leaves this false, and the
+    /// search then runs sequentially.
+    const PARALLEL: bool = false;
+
+    /// A question about `part`: whether its nimber is `target`, or (`None`)
+    /// what its nimber is.
+    fn ask(&self, _part: &C, _target: Option<usize>) {}
+    /// The current question was answered without a search.
+    fn instant(&self, _answer: Instant) {}
+    /// The current question was answered by a search: the nimber it found,
+    /// if any (a no may still settle the nimber, see
+    /// [`candidate`](Self::candidate)).
+    fn searched(&self, _nimber: Option<usize>) {}
+    /// The component of the current question has a mirror strategy.
+    fn mirror(&self) {}
+    /// Its options were kept from an earlier question.
+    fn kept(&self) {}
+    /// One of its options was built, with its nimber if that is known.
+    fn option(&self, _option: &[C], _nimber: Option<usize>) {}
+    /// Its options are listed (the search counts it as expanded).
+    fn listed(&self) {}
+    /// An option with the target nimber was found among those whose nimber
+    /// is known, so the answer is no; `None` if it is an option kept from an
+    /// earlier question.
+    fn witness(&self, _option: Option<&[C]>) {}
+    /// No option can have the value `target`, the bound of the component.
+    fn unreachable(&self, _target: usize) {}
+    /// Looking for the nimber, `value` needs no search: an option has it
+    /// (`excluded` false), or it was ruled out before.
+    fn skip(&self, _value: usize, _excluded: bool) {}
+    /// Whether some option has nimber `target` is searched.
+    fn reach(&self, _target: usize) {}
+    /// … and that search found one or not.
+    fn reached(&self, _found: bool) {}
+    /// An option is certified to have the target nimber without a search:
+    /// its parts are known, except at most one with a mirror strategy.
+    fn certified(&self, _option: &[C]) {}
+    /// An option is searched for the target nimber.
+    fn try_option(&self, _option: &[C]) {}
+    /// … with this answer (`None`: postponed, another worker has it).
+    fn tried(&self, _found: Option<bool>) {}
+    /// After a no, the values ruled out leave only `nimber` up to the bound,
+    /// which is therefore the nimber.
+    fn candidate(&self, _nimber: usize) {}
+}
+
+impl<C> Watch<C> for () {
+    const PARALLEL: bool = true;
+}
+
+impl<C, W: Watch<C>> Watch<C> for &W {
+    const PARALLEL: bool = W::PARALLEL;
+    fn ask(&self, part: &C, target: Option<usize>) {
+        (**self).ask(part, target);
+    }
+    fn instant(&self, answer: Instant) {
+        (**self).instant(answer);
+    }
+    fn searched(&self, nimber: Option<usize>) {
+        (**self).searched(nimber);
+    }
+    fn mirror(&self) {
+        (**self).mirror();
+    }
+    fn kept(&self) {
+        (**self).kept();
+    }
+    fn option(&self, option: &[C], nimber: Option<usize>) {
+        (**self).option(option, nimber);
+    }
+    fn listed(&self) {
+        (**self).listed();
+    }
+    fn witness(&self, option: Option<&[C]>) {
+        (**self).witness(option);
+    }
+    fn unreachable(&self, target: usize) {
+        (**self).unreachable(target);
+    }
+    fn skip(&self, value: usize, excluded: bool) {
+        (**self).skip(value, excluded);
+    }
+    fn reach(&self, target: usize) {
+        (**self).reach(target);
+    }
+    fn reached(&self, found: bool) {
+        (**self).reached(found);
+    }
+    fn certified(&self, option: &[C]) {
+        (**self).certified(option);
+    }
+    fn try_option(&self, option: &[C]) {
+        (**self).try_option(option);
+    }
+    fn tried(&self, found: Option<bool>) {
+        (**self).tried(found);
+    }
+    fn candidate(&self, nimber: usize) {
+        (**self).candidate(nimber);
+    }
+}
+
+pub(crate) struct Search<'a, C: Component, W = ()> {
+    pub eval: &'a Evaluator<C>,
+    pub watch: W,
+}
+
+impl<C: Component, W: Watch<C>> Search<'_, C, W> {
     /// The nimber of `part` if it is known without searching.
     fn quick(&self, part: &C) -> Option<usize> {
         part.known_nimber()
@@ -148,7 +276,7 @@ impl<C: Component> Search<'_, C> {
     }
 
     fn parallel(&self, depth: usize, len: usize) -> bool {
-        depth < self.eval.parallel_depth && len > 1
+        W::PARALLEL && depth < self.eval.parallel_depth && len > 1
     }
 
     /// The nimber of the sum of `parts`, computing the parts in parallel.
@@ -229,12 +357,17 @@ impl<C: Component> Search<'_, C> {
         depth: usize,
         force: bool,
     ) -> Step<usize> {
+        self.watch.ask(part, None);
         if let Some(nimber) = part.known_nimber() {
+            self.watch.instant(Instant::Known(nimber));
             return Ok(Some(nimber));
         }
         stop.check()?;
         let excluded = match self.eval.cache.known(&key) {
-            Some(Known::Nimber(nimber)) => return Ok(Some(nimber)),
+            Some(Known::Nimber(nimber)) => {
+                self.watch.instant(Instant::Cached(nimber));
+                return Ok(Some(nimber));
+            }
             Some(Known::Excluded(mask)) => mask,
             None => 0,
         };
@@ -244,6 +377,7 @@ impl<C: Component> Search<'_, C> {
         let nimber = self.mex(part, key, excluded, part.nimber_bound(), stop, depth)?;
         drop(claim);
         self.eval.publish(part, key, nimber);
+        self.watch.searched(Some(nimber));
         Ok(Some(nimber))
     }
 
@@ -257,10 +391,15 @@ impl<C: Component> Search<'_, C> {
         depth: usize,
         force: bool,
     ) -> Step<bool> {
+        self.watch.ask(part, Some(target));
         stop.check()?;
         let eval = self.eval;
         let known = eval.cache.known(&key);
         if let Some(answer) = known.and_then(|known| known.is(target)) {
+            self.watch.instant(match known {
+                Some(Known::Nimber(nimber)) => Instant::Cached(nimber),
+                _ => Instant::Excluded,
+            });
             return Ok(Some(answer));
         }
         let excluded = match known {
@@ -269,6 +408,7 @@ impl<C: Component> Search<'_, C> {
         };
         let bound = part.nimber_bound();
         if target > bound {
+            self.watch.instant(Instant::Bound);
             return Ok(Some(false));
         }
         let Some(claim) = self.enter(key, force) else {
@@ -279,6 +419,7 @@ impl<C: Component> Search<'_, C> {
         Ok(Some(match verdict {
             Verdict::Nimber(nimber) => {
                 eval.publish(part, key, nimber);
+                self.watch.searched(Some(nimber));
                 nimber == target
             }
             Verdict::Not(seen) => {
@@ -288,7 +429,9 @@ impl<C: Component> Search<'_, C> {
                 // bound.
                 if let Some(nimber) = only_candidate(excluded, bound) {
                     eval.publish(part, key, nimber);
+                    self.watch.candidate(nimber);
                 }
+                self.watch.searched(None);
                 false
             }
         }))
@@ -324,16 +467,22 @@ impl<C: Component> Search<'_, C> {
     ) -> Result<usize, Cancelled> {
         let eval = self.eval;
         let options = match self.kept(key) {
-            Some(options) => options,
+            Some(options) => {
+                self.watch.kept();
+                options
+            }
             None => {
                 if excluded & 1 == 0 && part.is_zero_by_symmetry() {
                     eval.stats.symmetric.fetch_add(1, Ordering::Relaxed);
+                    self.watch.mirror();
                     return Ok(0);
                 }
                 let mut reachable = NimberSet::default();
                 let mut open = Vec::new();
                 part.visit_options(&mut |option| {
-                    match self.value(&option) {
+                    let value = self.value(&option);
+                    self.watch.option(&option, value);
+                    match value {
                         Some(nimber) => reachable.insert(nimber),
                         None => open.push(option),
                     }
@@ -361,7 +510,10 @@ impl<C: Component> Search<'_, C> {
     ) -> Result<Verdict, Cancelled> {
         let eval = self.eval;
         let options = match self.kept(key) {
-            Some(options) => options,
+            Some(options) => {
+                self.watch.kept();
+                options
+            }
             None => {
                 // Every option nimber seen is a value the nimber is not.
                 let mut seen = Seen {
@@ -374,20 +526,24 @@ impl<C: Component> Search<'_, C> {
                 // others need not even be built.
                 part.visit_options_where(
                     &|invariant| eval.invariants.contains(&invariant),
-                    &mut |option| seen.note(self.value(&option)),
+                    &mut |option| self.witness(&option, seen.note(self.value(&option))),
                 );
                 if seen.hit {
                     return Ok(Verdict::Not(seen.reachable.low_bits()));
                 }
                 if excluded & 1 == 0 && part.is_zero_by_symmetry() {
                     eval.stats.symmetric.fetch_add(1, Ordering::Relaxed);
+                    self.watch.mirror();
                     return Ok(Verdict::Nimber(0));
                 }
                 let mut open = Vec::new();
                 part.visit_options(&mut |option| {
                     let value = self.value(&option);
+                    self.watch.option(&option, value);
                     if value.is_none() {
                         open.push(option);
+                    } else if value == Some(target) {
+                        self.watch.witness(Some(&option));
                     }
                     seen.note(value)
                 });
@@ -399,8 +555,8 @@ impl<C: Component> Search<'_, C> {
         };
         // Is an option the target? The nimber is at most the bound, so a
         // target at the bound needs no proof that no option has it.
-        if options.reachable.contains(target)
-            || target < bound && self.any(&options.open, target, stop, depth + 1)?
+        if self.reachable(&options, target)
+            || self.below(target, bound) && self.reach(&options.open, target, stop, depth + 1)?
         {
             // The position stays undecided: questions about other values
             // are likely to follow, so keep its options for them.
@@ -416,9 +572,57 @@ impl<C: Component> Search<'_, C> {
         Ok(Verdict::Nimber(nimber))
     }
 
+    /// Whether one of `options` has nimber `target`, searched as one step of
+    /// the watched search.
+    #[inline(always)]
+    fn reach(
+        &self,
+        options: &[Vec<C>],
+        target: usize,
+        stop: &Stop,
+        depth: usize,
+    ) -> Result<bool, Cancelled> {
+        self.watch.reach(target);
+        let found = self.any(options, target, stop, depth)?;
+        self.watch.reached(found);
+        Ok(found)
+    }
+
+    /// Reports `option` as a witness if `flow` breaks (`Seen::note` found
+    /// the target).
+    #[inline(always)]
+    fn witness(&self, option: &[C], flow: ControlFlow<()>) -> ControlFlow<()> {
+        if flow.is_break() {
+            self.watch.witness(Some(option));
+        }
+        flow
+    }
+
+    /// Whether an option of known nimber has nimber `target`.
+    #[inline(always)]
+    fn reachable(&self, options: &Options<C>, target: usize) -> bool {
+        let reachable = options.reachable.contains(target);
+        if reachable {
+            self.watch.witness(None);
+        }
+        reachable
+    }
+
+    /// Whether an option can have nimber `target` below the bound: none can
+    /// have the bound itself.
+    #[inline(always)]
+    fn below(&self, target: usize, bound: usize) -> bool {
+        let below = target < bound;
+        if !below {
+            self.watch.unreachable(target);
+        }
+        below
+    }
+
     /// The options of a component that was just expanded.
     fn expanded(&self, reachable: NimberSet, mut open: Vec<Vec<C>>) -> Options<C> {
         self.eval.stats.expanded.fetch_add(1, Ordering::Relaxed);
+        self.watch.listed();
         open.sort_by_cached_key(|option| option.iter().map(C::weight).max());
         Options { reachable, open }
     }
@@ -455,10 +659,15 @@ impl<C: Component> Search<'_, C> {
         depth: usize,
     ) -> Result<usize, Cancelled> {
         for value in 0..limit {
-            if options.reachable.contains(value) || Known::Excluded(excluded).is(value).is_some() {
+            if options.reachable.contains(value) {
+                self.watch.skip(value, false);
                 continue;
             }
-            if !self.any(&options.open, value, stop, depth + 1)? {
+            if Known::Excluded(excluded).is(value).is_some() {
+                self.watch.skip(value, true);
+                continue;
+            }
+            if !self.reach(&options.open, value, stop, depth + 1)? {
                 return Ok(value);
             }
             // Keep what was learnt in case the search is cancelled.
@@ -488,7 +697,7 @@ impl<C: Component> Search<'_, C> {
                 _ => open = Some((part, key)),
             }
         }
-        target == 0
+        let certified = target == 0
             && open.is_none_or(|(part, key)| {
                 let mirror = part.is_zero_by_symmetry();
                 if mirror {
@@ -496,7 +705,11 @@ impl<C: Component> Search<'_, C> {
                     eval.publish(part, key, 0);
                 }
                 mirror
-            })
+            });
+        if certified {
+            self.watch.certified(option);
+        }
+        certified
     }
 
     /// Whether one of `options` has nimber `target`, stopping at the first.
@@ -512,10 +725,12 @@ impl<C: Component> Search<'_, C> {
         }
         let eldest = options.len().min(ELDEST);
         for option in &options[..eldest] {
-            if self
+            self.watch.try_option(option);
+            let found = self
                 .sum(option, target, stop, depth, true)?
-                .expect("forced")
-            {
+                .expect("forced");
+            self.watch.tried(Some(found));
+            if found {
                 return Ok(true);
             }
         }
@@ -527,17 +742,22 @@ impl<C: Component> Search<'_, C> {
         // are done, their answer is usually known.
         let mut busy = Vec::new();
         for option in options {
-            match self.sum(option, target, stop, depth, false)? {
+            self.watch.try_option(option);
+            let found = self.sum(option, target, stop, depth, false)?;
+            self.watch.tried(found);
+            match found {
                 Some(true) => return Ok(true),
                 Some(false) => {}
                 None => busy.push(option),
             }
         }
         for option in busy {
-            if self
+            self.watch.try_option(option);
+            let found = self
                 .sum(option, target, stop, depth, true)?
-                .expect("forced")
-            {
+                .expect("forced");
+            self.watch.tried(Some(found));
+            if found {
                 return Ok(true);
             }
         }
