@@ -1,0 +1,41 @@
+# Checks every push and pull request: formatting, lints and tests of the
+# Rust workspace, natively and for WebAssembly. The pages are built and
+# tested by pages.yml.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Format
+        run: cargo fmt --all --check
+
+      - name: Lint
+        run: cargo clippy --release --workspace --all-targets -- -D warnings
+
+      - name: Lint for WebAssembly
+        run: cargo clippy -p nim_web --target wasm32-unknown-unknown -- -D warnings
+
+      - name: Test
+        run: cargo test --release --workspace
